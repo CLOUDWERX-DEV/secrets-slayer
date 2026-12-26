@@ -1,0 +1,21 @@
+name: Something's broken
+description: It crashed, damaged a log, or did something weird
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Don't paste real secrets or your logs.** Change every character of a secret and keep its shape."
+  - type: textarea
+    id: what
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes: { label: How can I make it happen? }
+  - type: input
+    id: version
+    attributes: { label: "Version, system and terminal", placeholder: "slayer 0.1.0, Arch, kitty" }
+    validations: { required: true }
+  - type: input
+    id: app
+    attributes: { label: "Which app's logs, and its version?", placeholder: "Codex 0.172.0" }

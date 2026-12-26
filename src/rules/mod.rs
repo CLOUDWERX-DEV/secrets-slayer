@@ -1,0 +1,175 @@
+//! What counts as a secret. A quick keyword pass decides where to look, then the patterns decide what's there.
+
+mod guess;
+pub mod judge;
+mod tokens;
+
+use crate::escape::{word_edge_after, word_edge_before};
+use aho_corasick::AhoCorasick;
+use anyhow::{Context, Result};
+use regex::bytes::Regex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    Maybe,
+    Likely,
+    Sure,
+}
+
+impl Confidence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Confidence::Sure => "sure",
+            Confidence::Likely => "likely",
+            Confidence::Maybe => "maybe",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub start: usize,
+    pub end: usize,
+    pub rule: &'static str,
+    pub confidence: Confidence,
+}
+
+pub struct Rule {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub confidence: Confidence,
+    pub prefix: usize,
+    pub revoke: &'static str,
+    pattern: Option<Regex>,
+}
+
+/// A rule the person added to their settings file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CustomRule {
+    pub name: String,
+    pub pattern: String,
+}
+
+pub struct Rules {
+    pub list: Vec<Rule>,
+    keywords: AhoCorasick,
+    /// Which rule each keyword belongs to. None is the guesswork.
+    owner: Vec<Option<usize>>,
+    custom: Vec<usize>,
+}
+
+/// The longest secret the patterns look for (a private key), and so how much two pieces of a file have to overlap.
+pub const REACH: usize = 24 * 1024;
+const LEAD: usize = 96;
+
+impl Rules {
+    pub fn new(custom: &[CustomRule]) -> Result<Rules> {
+        let (mut list, mut words, mut owner) = (Vec::new(), Vec::new(), Vec::new());
+        for t in tokens::SHAPES {
+            for k in t.keywords {
+                words.push(k.to_string());
+                owner.push(Some(list.len()));
+            }
+            list.push(Rule {
+                id: t.id,
+                name: t.name,
+                confidence: t.confidence,
+                prefix: t.prefix,
+                revoke: t.revoke,
+                pattern: Some(Regex::new(t.pattern).with_context(|| t.id)?),
+            });
+        }
+        for (id, name) in [(guess::ASSIGNED, "Password in a setting"), (guess::SPOKEN, "Password told in chat")] {
+            list.push(Rule { id, name, confidence: Confidence::Likely, prefix: 0, revoke: "", pattern: None });
+        }
+        for k in guess::KEYWORDS {
+            words.push(k.to_string());
+            owner.push(None);
+        }
+        let mut own = Vec::new();
+        for c in custom {
+            let pattern = Regex::new(&c.pattern).with_context(|| format!("the pattern of your rule {:?}", c.name))?;
+            own.push(list.len());
+            // Lives as long as the program: there's one set of rules per run.
+            let name: &'static str = Box::leak(c.name.clone().into_boxed_str());
+            list.push(Rule { id: name, name, confidence: Confidence::Sure, prefix: 0, revoke: "", pattern: Some(pattern) });
+        }
+        let keywords = AhoCorasick::builder().ascii_case_insensitive(true).build(&words)?;
+        Ok(Rules { list, keywords, owner, custom: own })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Rule> {
+        self.list.iter().find(|r| r.id == id)
+    }
+
+    /// Every secret in a piece of text, without overlaps, in order.
+    pub fn find(&self, buf: &[u8]) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        // The last place each rule already looked at, so a repeated keyword doesn't search the same text again.
+        let mut seen = vec![0usize; self.list.len()];
+        let mut guessed = 0;
+        for k in self.keywords.find_overlapping_iter(buf) {
+            let Some(i) = self.owner[k.pattern().as_usize()] else {
+                if k.start() >= guessed {
+                    let hi = buf.len().min(k.end() + 160);
+                    guess::around(buf, guessed.max(k.start().saturating_sub(64)), hi, &mut hits);
+                    guessed = k.end() + 1;
+                }
+                continue;
+            };
+            let rule = &self.list[i];
+            let lo = k.start().saturating_sub(LEAD).max(seen[i]);
+            if k.end() <= seen[i] {
+                continue;
+            }
+            let hi = buf.len().min(k.end() + if rule.id == "private-key" { REACH - LEAD } else { 4096 });
+            seen[i] = self.shape(rule, buf, lo, hi, &mut hits).max(k.end());
+        }
+        for i in &self.custom {
+            self.shape(&self.list[*i], buf, 0, buf.len(), &mut hits);
+        }
+        settle(hits)
+    }
+
+    /// Runs one pattern over part of the text, and says how far it got.
+    fn shape(&self, rule: &Rule, buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) -> usize {
+        let Some(re) = &rule.pattern else { return hi };
+        let mut far = 0;
+        for c in re.captures_iter(&buf[lo..hi]) {
+            let (Some(all), Some(m)) = (c.get(0), c.get(1).or_else(|| c.get(0))) else { continue };
+            let (start, end) = (lo + m.start(), lo + m.end());
+            let custom = rule.confidence == Confidence::Sure && rule.prefix == 0 && rule.revoke.is_empty();
+            let whole = c.get(1).is_none();
+            if start == end || (whole && !custom && !(word_edge_before(buf, start) && word_edge_after(buf, end))) {
+                continue;
+            }
+            let v = &buf[start..end];
+            let fake = judge::is_masked(v) || (!custom && judge::is_stand_in(&v[rule.prefix.min(v.len())..]));
+            let weak = matches!(rule.id, "sk-key" | "crates" | "bearer") && (!judge::is_distinct(v) || judge::is_code(v));
+            let code = rule.id == "url-password" && judge::is_code(v);
+            if !fake && !weak && !code {
+                hits.push(Hit { start, end, rule: rule.id, confidence: rule.confidence });
+            }
+            far = lo + all.end();
+        }
+        far
+    }
+}
+
+/// Keeps the best of any hits that overlap: the surest, then the longest.
+fn settle(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by(|a, b| b.confidence.cmp(&a.confidence).then((b.end - b.start).cmp(&(a.end - a.start))).then(a.start.cmp(&b.start)));
+    let mut kept: Vec<Hit> = Vec::new();
+    for h in hits {
+        if !kept.iter().any(|k| h.start < k.end && k.start < h.end) {
+            kept.push(h);
+        }
+    }
+    kept.sort_by_key(|h| h.start);
+    kept
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,53 @@
+[package]
+name = "secrets-slayer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Hunts down passwords, API keys and tokens in your AI coding chat logs and X's them out, without breaking the logs."
+license = "MIT"
+authors = ["CLOUDWERX LAB <mail@cloudwerxlab.com>"]
+repository = "https://github.com/CLOUDWERX-DEV/secrets-slayer"
+homepage = "https://github.com/CLOUDWERX-DEV/secrets-slayer"
+readme = "README.md"
+keywords = ["secrets", "security", "redact", "tui", "privacy"]
+categories = ["command-line-utilities"]
+exclude = ["assets/*.gif", "assets/*.png", ".github"]
+
+[lib]
+name = "slayer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "slayer"
+path = "src/main.rs"
+
+[dependencies]
+aho-corasick = "1.1"
+anyhow = "1"
+base64 = "0.22"
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
+etcetera = "0.11"
+globset = "0.4"
+memchr = "2.7"
+ratatui = "0.30"
+rayon = "1.12"
+regex = "1.13"
+rpassword = "7"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+unicode-width = "0.2.3"
+walkdir = "3"
+zeroize = "1.9"
+zstd = "0.14"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

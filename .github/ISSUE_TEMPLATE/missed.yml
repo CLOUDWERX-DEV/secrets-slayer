@@ -1,0 +1,14 @@
+name: It missed a secret, or found something that isn't one
+description: Help it get better at telling them apart
+labels: [rules]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never the real one!** Change every character and keep the shape, like `abc_` with 32 letters and numbers after it."
+  - type: textarea
+    id: shape
+    attributes: { label: "What does it look like, with the words around it?" }
+    validations: { required: true }
+  - type: input
+    id: docs
+    attributes: { label: "What is it for? A link to its docs helps" }

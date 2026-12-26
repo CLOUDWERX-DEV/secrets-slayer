@@ -1,0 +1,30 @@
+name: Release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64 }
+          - { os: macos-latest, name: macos-aarch64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: |
+          dir="secrets-slayer-$GITHUB_REF_NAME-${{ matrix.name }}"
+          mkdir "$dir"
+          cp target/release/slayer README.md LICENSE CHANGELOG.md "$dir"
+          tar czf "$dir.tar.gz" "$dir"
+          shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: secrets-slayer-*.tar.gz*
+          body: "What's new is in the [changelog](https://github.com/CLOUDWERX-DEV/secrets-slayer/blob/main/CHANGELOG.md)."
