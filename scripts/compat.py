@@ -8,7 +8,7 @@ Nothing leaves this computer and your own logs aren't touched.
     cargo build --release && scripts/compat.py [app ...] [--keep]
 """
 
-import json, os, re, shutil, subprocess, sys, tempfile, threading
+import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -166,7 +166,23 @@ def check(name, keep):
         if keep:
             print("kept", home)
         else:
+            stop_leftovers(home)
             shutil.rmtree(home, ignore_errors=True)
+
+
+def stop_leftovers(home):
+    """Hermes leaves a gateway running in the background. Stops only what runs with this throwaway home as its HOME."""
+    for sig in [signal.SIGTERM] * 20 + [signal.SIGKILL] * 5:
+        ps = subprocess.run(["ps", "eww", "-U", str(os.getuid()), "-o", "pid=,command="], capture_output=True, text=True, errors="replace")
+        left = [int(line.split()[0]) for line in ps.stdout.splitlines() if f" HOME={home} " in f"{line} "]
+        if not left:
+            return
+        for pid in left:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.25)
 
 
 if __name__ == "__main__":
