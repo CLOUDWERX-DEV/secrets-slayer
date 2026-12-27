@@ -63,4 +63,4 @@ jobs:
           body: |
             Pick your poison: the files with `rust` in the name are the Rust version, the ones with `blood` are the Blood version. They do the same thing.
 
-            What's new is in the [changelog](https://github.com/CLOUDWERX-DEV/secrets-slayer/blob/main/CHANGELOG.md).
+            What's new is in the [changelog](https://github.com/CLOUDWERX-DEV/secrets-slayer/blob/${{ github.ref_name }}/CHANGELOG.md).

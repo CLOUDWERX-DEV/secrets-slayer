@@ -357,6 +357,63 @@ def nfo():
     save(out, "nfo.gif", 9)
 
 
+def skip():
+    """Reading every letter, and jumping."""
+    W, H = 400, 168
+    text = "it went fine, then I pasted hunter2-moth71 and we moved on"[:46]
+    word = "hunter2-moth71"
+    at = text.index(word)
+    out, x0 = [], 16
+    jumps, i = [], len(word) - 1
+    while i < at + len(word) - 1:
+        jumps.append(i)
+        i = min(i + len(word) - 2, at + len(word) - 1)
+    jumps.append(at + len(word) - 1)
+    for f in range(at + len(word) + 10):
+        p = Pic(W, H, VOID)
+        for k, (name, c, dark) in enumerate((("LOOK AT EVERY LETTER", RUST, OXIDE), ("JUMP", FRESH, GORE))):
+            y = 14 + k * 74
+            n = min(f + 1, at + len(word)) if k == 0 else min(f // 5 + 1, len(jumps))
+            done = n >= (at + len(word) if k == 0 else len(jumps))
+            p.text(x0, y, name, c); p.text(W - 100, y, f"{n:2d} LOOKS", BONE if done else ASH)
+            for j, ch in enumerate(text):
+                looked = j < n if k == 0 else j in jumps[:n]
+                hit = done and at <= j < at + len(word)
+                p.text(x0 + j * 8, y + 22, ch, VOID if hit or looked else DUST, c if hit else dark if looked else None)
+            if k == 1:
+                for a, b in zip(jumps[:n], jumps[1:n]):
+                    for q in range(60):
+                        u = q / 59
+                        p.box(x0 + 4 + (a + (b - a) * u) * 8, y + 54 - 13 * math.sin(math.pi * u) * -1, 2, 2, BLOOD)
+        frame(p)
+        out.append(p)
+    save(out, "skip.gif", [110] * (len(out) - 1) + [2600])
+
+
+def twins():
+    """The same screen twice, cell by cell, with a line that checks them."""
+    W, H, F = 400, 176, 40
+    rows = [r.rstrip("\n") for r in open(os.path.join(SPRITES, "skull.txt"))]
+    out = []
+    for f in range(F + 6):
+        p = Pic(W, H, VOID)
+        go = min(1, f / F)
+        for x, name, c in ((44, "RUST", RUST), (281, "BLOOD", FRESH)):
+            p.sprite("skull", x, 10, 3, eyes=.5 + .5 * math.sin(f / 3))
+            p.text(x - 22 if name == "RUST" else x + 56, 12, name, c)
+        y = 10 + int(go * 3 * len(rows))
+        for x in range(30, W - 30):
+            if y < 134: p.dot(x, min(y, 133), HOT if x % 3 else GOLD)
+        for yy in range(10, min(y, 133), 6):
+            for xx in range(150, 250, 6): p.box(xx, yy, 4, 4, GORE if (xx * 7 + yy * 3) % 5 else BLOOD)
+        n = f"{int(go * 1767313):,}"
+        p.box(150, 58, 100, 36, VOID); p.mid(60, n, BONE); p.mid(76, "CELLS", ASH)
+        if go >= 1: p.mid(155, "SAME PICTURE. SAME BYTES. SAME X'S.", GOLD)
+        frame(p)
+        out.append(p)
+    save(out, "twins.gif", [80] * F + [150] * 5 + [2400])
+
+
 def cells(path):
     """Screens written down by slayer.dev.frames: a name and rows of (letter, front, back, weight)."""
     shots, grid = [], None
@@ -415,6 +472,6 @@ def version():
     return next(l.split('"')[1] for l in open(os.path.join(HERE, "..", "Cargo.toml")) if l.startswith("version"))
 
 
-ALL = {f.__name__: f for f in (cover, poison, race, climb, scales, tomb, year, slash, divider, nfo)}
+ALL = {f.__name__: f for f in (cover, poison, race, climb, scales, tomb, year, slash, divider, nfo, skip, twins)}
 if __name__ == "__main__":
     for name in sys.argv[1:] or ALL: ALL[name]()
