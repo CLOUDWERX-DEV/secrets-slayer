@@ -1,0 +1,108 @@
+/// JSON strings, read and written the way serde_json does it.
+namespace slayer.jsonstr
+
+priv fn hex4(v: [u8], at: u64) -> Option<u32> {
+    if at + 4 > v.len() { return .None }
+    let n: u32 = 0
+    for b in v[at..at + 4] {
+        if !slayer.ascii.is_hex(b) { return .None }
+        let d: u8 = if slayer.ascii.is_digit(b) { b - '0' } else { slayer.ascii.to_lower(b) - 'a' + 10 }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+pub fn push_scalar(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push(c.to_u8())
+    } else if c < 0x800 {
+        out.push((0xC0 | (c >> 6)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xE0 | (c >> 12)).to_u8())
+        out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push((0xF0 | (c >> 18)).to_u8())
+        out.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+/// What the inside of a JSON string says, or nothing when it isn't valid.
+pub fn unescape(v: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    let i: u64 = 0
+    while i < v.len() {
+        let b = v[i]
+        if b == '"' || b < 32 { return .None }
+        if b != '\\' {
+            out.push(b)
+            i += 1
+            continue
+        }
+        if i + 1 >= v.len() { return .None }
+        let e = v[i + 1]
+        i += 2
+        match e {
+            '"' | '\\' | '/' => out.push(e),
+            'b' => out.push(8),
+            'f' => out.push(12),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+                let .Some(first) = hex4(v, i) else { return .None }
+                i += 4
+                if first >= 0xDC00 && first <= 0xDFFF { return .None }
+                if first >= 0xD800 && first <= 0xDBFF {
+                    if i + 1 >= v.len() || v[i] != '\\' || v[i + 1] != 'u' { return .None }
+                    let .Some(second) = hex4(v, i + 2) else { return .None }
+                    if second < 0xDC00 || second > 0xDFFF { return .None }
+                    i += 6
+                    push_scalar(mut out, 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00))
+                } else {
+                    push_scalar(mut out, first)
+                }
+            }
+            _ => return .None,
+        }
+    }
+    if std.bytes.is_valid_utf8(out) { .Some(out) } else { .None }
+}
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+pub fn push_u16(mut out: Vec<u8>, unit: u32) {
+    out.push('\\')
+    out.push('u')
+    for shift in [12u32, 8, 4, 0] { out.push(HEX[((unit >> shift) & 15).to_u64()]) }
+}
+
+/// The inside of a JSON string that says `v`. Nothing when `v` isn't text.
+pub fn escape(v: [u8]) -> Option<Vec<u8>> {
+    if !std.bytes.is_valid_utf8(v) { return .None }
+    let out: Vec<u8> = Vec.with_capacity(v.len() + 8)
+    for b in v {
+        let short: u8 = match b {
+            '"' => '"',
+            '\\' => '\\',
+            '\n' => 'n',
+            '\r' => 'r',
+            '\t' => 't',
+            8 => 'b',
+            12 => 'f',
+            _ => 0,
+        }
+        if short != 0 {
+            out.push('\\')
+            out.push(short)
+        } else if b < 32 {
+            push_u16(mut out, b.to_u32())
+        } else {
+            out.push(b)
+        }
+    }
+    .Some(out)
+}

@@ -1,0 +1,46 @@
+/// Goes through a folder and everything below it, in the order the disk lists it, without following links.
+namespace slayer.walk
+
+pub struct Entry {
+    pub path: str
+    pub name: str
+    pub depth: u64
+}
+
+/// Every plain file at or below `path`. What can't be read is left out. Depth 0 is `path` itself, which may be a link to
+/// a folder.
+pub fn files(path: str, deepest: u64) -> Vec<Entry> needs { std.sys.Fs } {
+    let out: Vec<Entry> = []
+    let own = try { std.sys.Fs.lstat(path)?.kind } catch { std.sys.IoError { .. } => return out }
+    match own {
+        .File => out.push(Entry { path: path.clone(), name: slayer.path.name(path), depth: 0 }),
+        .Dir => below(path, 1, deepest, mut out),
+        .Symlink => if is_dir(path) { below(path, 1, deepest, mut out) },
+        .Other => {}
+    }
+    out
+}
+
+priv fn below(dir: str, depth: u64, deepest: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {
+    if depth > deepest { return }
+    let list = std.sys.Fs.list(dir) ?? []
+    for e in list {
+        let path = slayer.path.join(dir, e.name)
+        match e.kind {
+            .File => out.push(Entry { path, name: e.name.clone(), depth }),
+            .Dir => below(path, depth + 1, deepest, mut out),
+            _ => {}
+        }
+    }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

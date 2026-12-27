@@ -1,0 +1,32 @@
+/// Writes text the way Rust's `{:?}` does, for messages that quote what the person typed.
+namespace slayer.show
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == 0 {
+            out.push("\\0")
+        } else if c < 32 || c == 127 {
+            out.push("\\u{")
+            if c >= 16 { out.push(if c == 127 { "7" } else { "1" }) }
+            out.push(std.text.from_utf8_lossy([HEX[(c & 15).to_u64()]]))
+            out.push("}")
+        } else {
+            out.push_char(std.text.Char(c))
+        }
+    }
+    out.push("\"")
+    out
+}

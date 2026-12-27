@@ -1,0 +1,109 @@
+/// The same secret can sit in a log in several spellings: plain, inside a JSON string, inside JSON inside JSON, URL
+/// encoded. These helpers go back and forth between them.
+namespace slayer.escape
+
+/// The value as the person knows it, with up to three levels of JSON escaping taken off.
+pub fn canonical(raw: [u8], json: bool) -> Vec<u8> {
+    let v = slayer.ascii.owned(raw)
+    if !json { return v }
+    for _ in 0u64..3 {
+        if !slayer.ascii.has(v, '\\') { break }
+        let .Some(next) = slayer.jsonstr.unescape(v) else { break }
+        if next.is_empty() { break }
+        v = next
+    }
+    v
+}
+
+/// Like `jsonstr.escape`, for writers that keep their output pure ASCII or safe for HTML.
+priv fn escape_ascii(v: [u8], html: bool) -> Option<Vec<u8>> {
+    let .Some(plain) = slayer.jsonstr.escape(v) else { return .None }
+    let text = std.text.from_utf8_lossy(plain)
+    let out: Vec<u8> = Vec.with_capacity(plain.len() + 8)
+    for c in text.chars() {
+        if c < 0x80 && !(html && (c == '<' || c == '>' || c == '&' || c == '\'')) {
+            out.push(c.to_u8())
+        } else if c >= 0x10000 {
+            slayer.jsonstr.push_u16(mut out, 0xD800 + ((c - 0x10000) >> 10))
+            slayer.jsonstr.push_u16(mut out, 0xDC00 + ((c - 0x10000) & 0x3FF))
+        } else {
+            slayer.jsonstr.push_u16(mut out, c)
+        }
+    }
+    .Some(out)
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+priv fn url_encode(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len() * 2)
+    for b in v {
+        if slayer.ascii.is_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push(b)
+        } else {
+            out.push('%')
+            out.push(HEX[(b >> 4).to_u64()])
+            out.push(HEX[(b & 15).to_u64()])
+        }
+    }
+    out
+}
+
+priv fn add(mut out: Vec<Vec<u8>>, x: Option<Vec<u8>>) {
+    let .Some(v) = x else { return }
+    if v.is_empty() { return }
+    for o in out {
+        if slayer.ascii.same(o, v) { return }
+    }
+    out.push(v.clone())
+}
+
+/// Every spelling worth looking for, the plain one first, without repeats.
+pub fn spellings(v: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [slayer.ascii.owned(v)]
+    let level: Option<Vec<u8>> = .Some(slayer.ascii.owned(v))
+    for _ in 0u64..4 {
+        let .Some(l) = level else { break }
+        let next = slayer.jsonstr.escape(l)
+        add(mut out, next)
+        level = next
+    }
+    for html in [false, true] {
+        let once = escape_ascii(v, html)
+        add(mut out, once)
+        if once is .Some(o) { add(mut out, escape_ascii(o, html)) }
+    }
+    add(mut out, .Some(url_encode(v)))
+    if v.len() >= 8 {
+        add(mut out, .Some(slayer.ascii.owned(std.enc.base64_str(v, .Standard))))
+    }
+    out
+}
+
+/// Whether a word can start at `at`: a byte before it that's really the tail of an escape doesn't count, so `\nsk-…`
+/// still starts at a word edge.
+pub fn word_edge_before(buf: [u8], at: u64) -> bool {
+    if at == 0 || !slayer.ascii.is_word(buf[at - 1]) { return true }
+    let before = buf[slayer.ascii.less(at, 14)..at]
+    let n = before.len()
+    let last = before[n - 1]
+    // \n \t \r \b \f
+    if n >= 2 && before[n - 2] == '\\' && slayer.ascii.has("ntrbf", last) { return true }
+    // \u0022 and friends
+    if n >= 6 && before[n - 5] == 'u' && before[n - 6] == '\\' {
+        let hex = true
+        for b in before[n - 4..] {
+            if !slayer.ascii.is_hex(b) { hex = false }
+        }
+        if hex { return true }
+    }
+    // A terminal colour code: ESC [ 3 2 m
+    if last == 'm' {
+        let digits: u64 = 0
+        while digits + 1 < n && (slayer.ascii.is_digit(before[n - 2 - digits]) || before[n - 2 - digits] == ';') { digits += 1 }
+        return n >= digits + 2 && before[n - 2 - digits] == '['
+    }
+    false
+}
+
+pub fn word_edge_after(buf: [u8], end: u64) -> bool { end >= buf.len() || !slayer.ascii.is_word(buf[end]) }

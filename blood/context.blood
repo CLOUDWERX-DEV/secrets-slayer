@@ -1,0 +1,96 @@
+/// The words around a secret, so you can tell what it is without opening a two hundred megabyte log.
+namespace slayer.context
+
+priv const AROUND: u64 = 900
+
+pub struct Around {
+    pub before: str
+    /// How the secret is written there. Shown only when asked for.
+    pub secret: str
+    pub after: str
+}
+
+/// Reads what's around a place. Every other secret in there comes back masked.
+pub fn around(r: slayer.Report, f: slayer.Finding, p: slayer.Place) -> Around needs {
+    std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd
+} fails { slayer.Fault } {
+    let s: view slayer.apps.Source = r.sources[p.source]
+    let at = p.at.offset()
+    let bytes: Vec<u8> = []
+    match p.at {
+        .Ghost => {
+            let why = "This copy is in the free space of the database, left behind by something the app deleted or changed. "
+            return Around { before: why, secret: "", after: "" }
+        }
+        .Cell { table, column, row, .. } => { bytes = cell(s.path, table, column, row)? }
+        .File { offset } => {
+            if s.kind == slayer.apps.Kind.Zstd {
+                bytes = slayer.zstd.unpack(whole(s.path)?)?
+            } else {
+                let from = slayer.ascii.less(offset, AROUND)
+                bytes = part(s.path, from, AROUND * 2 + p.len)?
+                at = offset - from
+            }
+        }
+    }
+    let end = at + p.len
+    if end > bytes.len() { fail slayer.Fault { text: "the log changed since the scan" } }
+    let all = bytes.view_of()
+    Around {
+        before: readable(hide(all[slayer.ascii.less(at, AROUND)..at], r, f)),
+        secret: readable(all[at..end]),
+        after: readable(hide(all[end..slayer.ascii.min(all.len(), end + AROUND)], r, f)),
+    }
+}
+
+priv fn whole(path: str) -> Vec<u8> needs { std.sys.Fs } fails { slayer.Fault } {
+    try { slayer.ascii.owned(std.sys.Fs.read(path)?) } catch { e => fail slayer.io_fault(e) }
+}
+
+priv fn part(path: str, from: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { slayer.Fault } {
+    try {
+        let size = std.sys.Fs.stat(path)?.len
+        let n = slayer.ascii.min(len, slayer.ascii.less(size, from))
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, from, n)?
+    } catch { e => fail slayer.io_fault(e) }
+}
+
+priv fn cell(path: str, table: str, column: str, row: slayer.cells.Row) -> Vec<u8> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let db = slayer.sql.Db.open(path, .Read)?
+    defer slayer.sql.Db.close(move db)
+    for t in slayer.cells.tables(db)? {
+        if t.name == table { return slayer.cells.read_one(db, t, column, row)?.0 }
+    }
+    fail slayer.Fault { text: "its table is gone" }
+}
+
+/// Covers other known secrets, this one too if it's in there again.
+priv fn hide(part: [u8], r: slayer.Report, shown: slayer.Finding) -> Vec<u8> {
+    let out = slayer.ascii.owned(part)
+    for f in r.findings { cover(mut out, f.secret) }
+    cover(mut out, shown.secret)
+    out
+}
+
+priv fn cover(mut out: Vec<u8>, s: slayer.Secret) {
+    for v in slayer.escape.spellings(s.bytes()) {
+        let from: u64 = 0
+        while slayer.ascii.find(out.view_of()[from..], v) is .Some(i) {
+            for k in 0..v.len() { out[from + i + k] = '*' }
+            from += i + v.len()
+        }
+    }
+}
+
+/// Takes off the escaping so a line reads like a line, and drops anything a terminal would act on.
+priv fn readable(b: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(b).replace("\\\\n", "\n").replace("\\n", "\n").replace("\\t", "  ")
+    let out = ""
+    for c in s.replace("\\\\\\\"", "\"").replace("\\\"", "\"").chars() {
+        let bad = (c < 32 && c != '\n') || (c >= 127 && c < 160) || c == 0xFFFD
+        if bad { out.push(" ") } else { out.push_char(c) }
+    }
+    out
+}

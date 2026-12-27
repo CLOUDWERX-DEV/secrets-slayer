@@ -1,0 +1,58 @@
+/// Printing, with or without colours.
+namespace slayer.term
+
+pub fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(slayer.ascii.owned("$s\n")) ?? () }
+
+pub fn put(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(slayer.ascii.owned(s)) ?? () }
+
+pub fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(slayer.ascii.owned("$s\n")) ?? () }
+
+pub fn paint(code: str, text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    let plain = !std.sys.Stdio.is_tty(1) || std.sys.Env.var_non_empty("NO_COLOR").is_some()
+    if plain { text.clone() } else { "\u{1b}[${code}m$text\u{1b}[0m" }
+}
+
+pub fn red(t: str) -> str needs { std.sys.Stdio, std.sys.Env } { paint("1;38;2;214;32;44", t) }
+
+pub fn dim(t: str) -> str needs { std.sys.Stdio, std.sys.Env } { paint("38;2;140;120;120", t) }
+
+pub fn bone(t: str) -> str needs { std.sys.Stdio, std.sys.Env } { paint("38;2;232;220;200", t) }
+
+/// Whether help and mistakes get colours on this output.
+pub fn has_colours(fd: i32) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    let choice = std.sys.Env.var("CLICOLOR")
+    if std.sys.Env.var_non_empty("NO_COLOR").is_some() { return false }
+    if (std.sys.Env.var("CLICOLOR_FORCE") ?? "0") != "0" { return true }
+    if (choice ?? "") == "0" { return false }
+    let able = (std.sys.Env.var("TERM") ?? "dumb") != "dumb" || choice.is_some() || std.sys.Env.var("CI").is_some()
+    std.sys.Stdio.is_tty(fd) && able
+}
+
+pub fn width(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b & 0xC0 != 0x80 { n += 1 }
+    }
+    n
+}
+
+pub fn left(s: str, n: u64) -> str { "$s${std.text.repeat(" ", slayer.ascii.less(n, width(s)))}" }
+
+pub fn right(s: str, n: u64) -> str { "${std.text.repeat(" ", slayer.ascii.less(n, width(s)))}$s" }
+
+pub fn decimal(x: f64, places: u64) -> str {
+    let s = ""
+    std.text.push_f64(mut s, x, places.to_u8())
+    s
+}
+
+/// A number with commas and the right word after it.
+pub fn plural(n: u64, one: str, many: str) -> str {
+    let d = "$n"
+    let out = ""
+    for i in 0..d.len() {
+        if i > 0 && (d.len() - i) % 3 == 0 { out.push(",") }
+        out.push(d[i..i + 1])
+    }
+    "$out ${if n == 1 { one } else { many }}"
+}

@@ -1,0 +1,150 @@
+/// The apps, the line that says what's going on, and the buttons at the bottom.
+namespace slayer.draw.panels
+
+pub fn sure(c: slayer.rules.Confidence) -> (str, u32) {
+    match c {
+        .Sure => ("▮▮▮", slayer.art.FRESH),
+        .Likely => ("▮▮▯", slayer.art.EMBER),
+        .Maybe => ("▮▯▯", slayer.art.DUST),
+    }
+}
+
+/// How many copies each app has in the list, whether it's on or not.
+priv fn tally(s: slayer.state.State) -> Vec<u64> {
+    let n: Vec<u64> = Vec.filled(s.apps.len(), 0)
+    for f in s.report.findings {
+        if f.confidence < s.least { continue }
+        for p in f.places {
+            let app = s.report.sources[p.source].app
+            if app < n.len() { n[app] += 1 }
+        }
+    }
+    n
+}
+
+pub fn apps(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State) {
+    p.fill(r, slayer.art.CRYPT)
+    p.pane(r, .Apps)
+    let focus = s.pane == slayer.state.Pane.Apps
+    p.title(r, "HUNTING GROUNDS", "", focus)
+    let n = tally(s)
+    for i in 0..slayer.ascii.min(s.apps.len(), slayer.art.high_int(r.h - 2, 0).to_u64()) {
+        let a: view slayer.apps.App = s.apps[i]
+        let line = r.line(i.to_i64() + 1)
+        let here = focus && s.app == i
+        let bg = if here { slayer.art.SCAB } else if p.hot(line) { slayer.art.SLAB } else { slayer.art.CRYPT }
+        p.fill(line, bg)
+        p.hit(line, .PickApp(i))
+        p.put(line.x, line.y, line.right(), if here { "▌" } else { " " }, slayer.screen.on(slayer.art.FRESH, bg))
+        p.put(line.x + 1, line.y, line.right(), "${i + 1}", slayer.screen.on(slayer.art.DUST, bg))
+        let box = slayer.screen.on(if a.on { slayer.art.FRESH } else { slayer.art.DUST }, bg)
+        p.put(line.x + 3, line.y, line.right(), if a.on { "■" } else { "□" }, box)
+        let ink = slayer.screen.on(if a.on { slayer.art.BONE } else { slayer.art.DUST }, bg)
+        p.put(line.x + 5, line.y, line.right() - 1, slayer.draw.fit(a.name, 13, false), ink)
+        let note = if !a.installed { "not here" } else if !a.on { "off" } else { "${n[i]}" }
+        let color = if a.on && n[i] > 0 { slayer.art.FRESH } else { slayer.art.DUST }
+        p.right(line.wide(line.w - 1), line.y, note, slayer.screen.on(color, bg))
+    }
+    below_apps(mut p, r, s, r.y + 2 + s.apps.len().to_i64())
+}
+
+priv fn below_apps(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State, from: i64) {
+    let y = from
+    if r.bottom() - y >= 2 {
+        let line = slayer.screen.rect(r.x, y, r.w, 1)
+        let bg = if p.hot(line) { slayer.art.SLAB } else { slayer.art.CRYPT }
+        p.fill(line, bg)
+        let look = sure(s.least)
+        let x = p.text(r.x + 1, y, r.right(), "c ", slayer.screen.on(slayer.art.FRESH, bg).bold())
+        x = p.text(x, y, r.right(), look.0, slayer.screen.on(look.1, bg))
+        let what = match s.least {
+            .Sure => " only sure ones",
+            .Likely => " likely or better",
+            .Maybe => " even a maybe",
+        }
+        p.put(x, y, r.right(), what, slayer.screen.on(slayer.art.ASH, bg))
+        p.hit(line, .Least)
+        y += 2
+    }
+    let notes: Vec<str> = []
+    if s.ignored > 0 { notes.push("${s.ignored} ignored") }
+    if s.sealed > 0 {
+        notes.push("${s.sealed} old agy chats are")
+        notes.push("encrypted, can't look in")
+    }
+    for n in notes {
+        if r.bottom() - y > 6 {
+            p.put(r.x + 1, y, r.right(), n, slayer.screen.on(slayer.art.DUST, slayer.art.CRYPT))
+            y += 1
+        }
+    }
+    if r.bottom() - y < 5 { return }
+    let digits = "${s.cfg.set.body_count}"
+    p.put(r.x + 1, r.bottom() - 5, r.right(), "BODY COUNT", slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT).bold())
+    if slayer.art.small_width(digits) <= r.w - 2 {
+        let spot = slayer.screen.rect(r.x, r.bottom() - 4, r.w, 4)
+        let c = slayer.art.Canvas.over(spot)
+        slayer.art.small(mut c, digits, 1, 1, slayer.art.FRESH, slayer.art.CLOT)
+        c.draw(mut p.buf, spot)
+    }
+}
+
+/// The apps in a row, for narrow windows. Returns how many lines they took.
+pub fn chips(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State) -> i64 {
+    let (x, y) = (r.x + 1, r.y)
+    let n = tally(s)
+    for i in 0..s.apps.len() {
+        let a: view slayer.apps.App = s.apps[i]
+        if !a.installed { continue }
+        let count = if a.on { "${n[i]}" } else { "off" }
+        let label = " ${if a.on { "■" } else { "□" }} ${a.id} $count "
+        let w = slayer.term.width(label).to_i64()
+        if x + w >= r.right() {
+            x = r.x + 1
+            y += 1
+        }
+        if y >= r.y + 2 { break }
+        let spot = slayer.screen.rect(x, y, w, 1)
+        let bg = if p.hot(spot) || (s.pane == slayer.state.Pane.Apps && s.app == i) { slayer.art.SCAB } else { slayer.art.SLAB }
+        p.put(x, y, r.right(), label, slayer.screen.on(if a.on { slayer.art.BONE } else { slayer.art.DUST }, bg))
+        p.hit(spot, .PickApp(i))
+        x += w + 1
+    }
+    y - r.y + 1
+}
+
+pub fn status(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State) {
+    if s.job is .Some(.Scan { hunt }) {
+        let what = if hunt { "tracking it down" } else { "hunting" }
+        let share = if s.share > 1.0 { 1.0 } else { s.share }
+        p.bar(r, s.share, "$what  ${slayer.term.decimal(share * 100.0, 0)}%  ${s.seen} seen")
+    } else if s.job is .Some(.Slay { total, dead }) {
+        p.bar(r, dead.to_f64() / slayer.ascii.max(total, 1).to_f64(), "slaying  $dead of $total")
+    } else if s.toast is .Some(t) {
+        p.fill(r, slayer.art.SCAB)
+        let text = slayer.draw.fit(t.0, r.w - 2, false)
+        p.put(r.x + 1, r.y, r.right() - 1, text, slayer.screen.on(slayer.art.BONE, slayer.art.SCAB))
+    } else if s.typing || !s.filter.is_empty() {
+        p.fill(r, slayer.art.SLAB)
+        let x = p.text(r.x + 1, r.y, r.right(), "/ ", slayer.screen.on(slayer.art.FRESH, slayer.art.SLAB).bold())
+        x = p.text(x, r.y, r.right(), s.filter, slayer.screen.on(slayer.art.BONE, slayer.art.SLAB))
+        if s.typing { p.put(x, r.y, r.right(), "█", slayer.screen.on(slayer.art.FRESH, slayer.art.SLAB)) }
+        let hint = if s.typing { "Enter keeps it, Esc clears it" } else { "Esc clears it" }
+        p.right(r.wide(r.w - 1), r.y, hint, slayer.screen.on(slayer.art.DUST, slayer.art.SLAB))
+        p.hit(r, .Filter)
+    }
+}
+
+pub fn footer(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State) {
+    p.fill(r, slayer.art.PIT)
+    let n = s.copies()
+    let label = if n > 0 { "SLAY ${slayer.term.plural(n, "copy", "copies")}" } else { "SLAY" }
+    let x = p.button(r.x, r.y, r.right(), "s", label, .Slay, n > 0)
+    let first = slayer.art.high_int(r.right() - 10, 0)
+    let keys: Vec<(str, str, slayer.state.Act)> = [
+        ("space", "mark", .Mark), ("a", "all", .MarkAll), ("h", "hunt one", .Hunt), ("v", "look", .Look), ("r", "rescan", .Rescan),
+        ("/", "filter", .Filter), (",", "settings", .Settings), ("q", "quit", .Quit),
+    ]
+    for k in keys { x = p.button(x, r.y, first, k.0, k.1, k.2, false) }
+    let _ = p.button(r.right() - 9, r.y, r.right() + 1, "?", "help", .Help, false)
+}

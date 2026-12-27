@@ -1,0 +1,436 @@
+/// Turns keys and clicks into what they mean, and does it.
+namespace slayer.act
+
+/// What a key means here. Typing is handled before this.
+pub fn key(s: slayer.state.State, k: slayer.keys.Key) -> Option<slayer.state.Act> {
+    let c: u32 = if k.code is .Char(x) { x } else { 0 }
+    if k.ctrl {
+        return match std.text.Char(c) {
+            'c' => .Some(.Quit),
+            'd' => .Some(.Move(10)),
+            'u' => .Some(.Move(-10)),
+            _ => .None,
+        }
+    }
+    if s.overlay is .Some(o) { return over(o, k.code, c) }
+    match k.code {
+        .Char(_) => letter(c),
+        .Esc => .Some(.Close),
+        .Up => .Some(.Move(-1)),
+        .Down => .Some(.Move(1)),
+        .PageUp => .Some(.Move(-10)),
+        .PageDown => .Some(.Move(10)),
+        .Home => .Some(.Edge(false)),
+        .End => .Some(.Edge(true)),
+        .Tab => .Some(.NextPane(1)),
+        .BackTab => .Some(.NextPane(-1)),
+        .Right => if s.pane != slayer.state.Pane.Places { Option<slayer.state.Act>.Some(.NextPane(1)) } else { .None },
+        .Left => if s.pane != slayer.state.Pane.Apps { Option<slayer.state.Act>.Some(.NextPane(-1)) } else { .None },
+        .Enter => .Some(.Enter),
+        .F(1) => .Some(.Help),
+        _ => .None,
+    }
+}
+
+priv fn letter(c: u32) -> Option<slayer.state.Act> {
+    if c >= '1' && c <= '9' { return .Some(.PickApp((c - '1').to_u64())) }
+    match std.text.Char(c) {
+        'q' => .Some(.Quit),
+        'k' => .Some(.Move(-1)),
+        'j' => .Some(.Move(1)),
+        'g' => .Some(.Edge(false)),
+        'G' => .Some(.Edge(true)),
+        ' ' => .Some(.Mark),
+        'a' => .Some(.MarkAll),
+        's' => .Some(.Slay),
+        'r' => .Some(.Rescan),
+        'h' => .Some(.Hunt),
+        '/' => .Some(.Filter),
+        'c' => .Some(.Least),
+        'v' => .Some(.Look),
+        'e' => .Some(.Edit),
+        'f' => .Some(.Folder),
+        'o' => .Some(.RevokeThis),
+        'i' => .Some(.Ignore),
+        ',' => .Some(.Settings),
+        '?' => .Some(.Help),
+        _ => .None,
+    }
+}
+
+/// The same while something is open over the main screen.
+priv fn over(o: slayer.state.Overlay, code: slayer.keys.Code, c: u32) -> Option<slayer.state.Act> {
+    if code is .Esc || c == 'q' { return .Some(.Close) }
+    let enter = code is .Enter
+    match o {
+        .Confirm(_) => {
+            if enter || c == 'y' { return .Some(.Strike) }
+            if c == 'c' { return .Some(.Cursed) }
+            if c == 'l' { return .Some(.Live) }
+            if c == 'n' { return .Some(.Close) }
+        }
+        .Look(_) => {
+            if c == 'x' { return .Some(.Reveal) }
+            if c == 'v' || enter { return .Some(.Close) }
+        }
+        .Settings(_) => {
+            if code is .Left || c == 'h' { return .Some(.Gore(-1)) }
+            if code is .Right || c == 'l' || enter || c == ' ' { return .Some(.Enter) }
+        }
+        .Help => {
+            if c == '?' || enter { return .Some(.Close) }
+        }
+        .Result(_) => {
+            if enter { return .Some(.Close) }
+        }
+        .Hunt(_) => {}
+    }
+    if code is .Up || c == 'k' { return .Some(.Move(-1)) }
+    if code is .Down || c == 'j' { return .Some(.Move(1)) }
+    if code is .PageUp { return .Some(.Move(-10)) }
+    if code is .PageDown { return .Some(.Move(10)) }
+    .None
+}
+
+/// The text without its last character.
+priv fn shorter(t: str) -> str {
+    let n = t.len()
+    while n > 0 {
+        n -= 1
+        if t.byte(n) & 0xC0 != 0x80 { break }
+    }
+    t[..n].clone()
+}
+
+/// Text for the filter or the hunt. Returns whether the key was used up.
+pub fn typed(mut s: slayer.state.State, k: slayer.keys.Key) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let plain = !k.ctrl && !k.alt
+    if s.overlay is .Some(.Hunt(was)) {
+        let text = was.clone()
+        match k.code {
+            .Char(c) => {
+                if k.ctrl && c == 'u' { text = "" } else if plain { text.push_char(std.text.Char(c)) } else { return false }
+            }
+            .Backspace => { text = shorter(text) }
+            .Enter => {
+                hunt(mut s, text)
+                return true
+            }
+            _ => return false,
+        }
+        s.overlay = .Some(.Hunt(text))
+        return true
+    }
+    if !s.typing || s.overlay.is_some() { return false }
+    match k.code {
+        .Char(c) => {
+            if !plain { return false }
+            s.filter.push_char(std.text.Char(c))
+        }
+        .Backspace => { s.filter = shorter(s.filter) }
+        .Enter => { s.typing = false }
+        .Esc => {
+            s.typing = false
+            s.filter = ""
+        }
+        _ => return false,
+    }
+    s.kill = 0
+    s.place = 0
+    true
+}
+
+/// Text pasted into the terminal.
+pub fn pasted(mut s: slayer.state.State, text: str) {
+    if s.overlay is .Some(.Hunt(was)) {
+        let end = text.len()
+        while end > 0 && (text.byte(end - 1) == '\r' || text.byte(end - 1) == '\n') { end -= 1 }
+        s.overlay = .Some(.Hunt("$was${text[..end]}"))
+    } else if s.typing {
+        let line = text[..std.text.find(text, "\n") ?? text.len()].clone()
+        if line.ends_with("\r") && line.len() < text.len() { line = line[..line.len() - 1].clone() }
+        s.filter.push(line)
+    }
+}
+
+priv fn hunt(mut s: slayer.state.State, text: str) needs { std.sys.Fs, std.sys.Env } {
+    if text.len() < 6 {
+        s.say("That's too short. It would hit ordinary words too.")
+        return
+    }
+    s.overlay = .None
+    s.scan(.Some(slayer.Secret.new(std.bytes.of_str(text))))
+}
+
+priv fn step(at: u64, by: i64, len: u64) -> u64 {
+    slayer.art.high_int(slayer.art.low_int(at.to_i64() + by, slayer.ascii.less(len, 1).to_i64()), 0).to_u64()
+}
+
+/// Farther than any list is long.
+priv const END: i64 = 1 << 40
+
+/// Does it. Gives back an editor when one has to be started.
+pub fn act(mut s: slayer.state.State, a: slayer.state.Act) -> Option<slayer.open.Editor> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, slayer.sql.Lib, slayer.zstd.Zstd
+} {
+    if s.splash.is_some() {
+        s.splash = .None
+        s.swing()
+        if a != slayer.state.Act.Quit { return .None }
+    }
+    match a {
+        .Quit => {
+            if s.job is .Some(.Slay { .. }) { s.say("Let it finish, it's in the middle of a kill.") } else { s.quit = true }
+        }
+        .Close => {
+            if s.overlay.is_none() {
+                s.filter = ""
+                s.toast = .None
+            }
+            s.overlay = .None
+        }
+        .Go(p) => { s.pane = p }
+        .NextPane(by) => {
+            let at: i64 = match s.pane {
+                .Apps => 0,
+                .Kills => 1,
+                .Places => 2,
+            }
+            let next = (at + by + 3) % 3
+            s.pane = if next == 0 { .Apps } else if next == 1 { .Kills } else { .Places }
+        }
+        .Move(by) => shift(mut s, by),
+        .Scroll(by) => shift(mut s, by),
+        .Edge(end) => shift(mut s, if end { END } else { -END }),
+        .PickApp(i) => {
+            s.app = slayer.ascii.min(i, slayer.ascii.less(s.apps.len(), 1))
+            toggle_app(mut s, i)
+        }
+        .PickKill(i) => {
+            s.pane = .Kills
+            s.kill = i
+            s.place = 0
+        }
+        .PickPlace(i) => {
+            s.pane = .Places
+            s.place = i
+        }
+        .Mark => mark(mut s),
+        .MarkAll => mark_all(mut s),
+        .Enter => {
+            if s.overlay is .Some(o) {
+                if o is .Settings(row) { return setting(mut s, row, 1) }
+            } else {
+                match s.pane {
+                    .Kills => { s.pane = .Places }
+                    .Places => s.look(),
+                    .Apps => {
+                        let app = s.app
+                        toggle_app(mut s, app)
+                    }
+                }
+            }
+        }
+        .Least => {
+            s.least = match s.least {
+                .Likely => slayer.rules.Confidence.Maybe,
+                .Maybe => .Sure,
+                .Sure => .Likely,
+            }
+            s.kill = 0
+            s.place = 0
+        }
+        .Filter => { s.typing = true }
+        .Rescan => s.scan(.None),
+        .Hunt => { s.overlay = .Some(.Hunt("")) }
+        .Slay => s.ask(),
+        .Strike => s.strike(),
+        .Cursed => flip(mut s, true),
+        .Live => flip(mut s, false),
+        .Look => s.look(),
+        .Reveal => {
+            if s.overlay is .Some(.Look(was)) {
+                let next = was.clone()
+                next.revealed = !next.revealed
+                s.overlay = .Some(.Look(next))
+            }
+        }
+        .Edit => return edit(mut s),
+        .Folder => {
+            if path(s) is .Some(p) {
+                try { slayer.open.folder(p)? } catch { slayer.Fault { text } => s.say(text) }
+            }
+        }
+        .RevokeThis => {
+            let url = if s.current() is .Some(i) { s.report.findings[i].revoke.clone() } else { "" }
+            if url.is_empty() { s.say("No page for this one. Change it wherever you use it.") } else { page(mut s, url) }
+        }
+        .Revoke(i) => {
+            if s.overlay is .Some(.Result(r)) {
+                let url = if i < r.revoke.len() { r.revoke[i].1.clone() } else { "" }
+                if !url.is_empty() { page(mut s, url) }
+            }
+        }
+        .Ignore => ignore(mut s),
+        .Settings => { s.overlay = .Some(.Settings(0)) }
+        .Help => {
+            s.scroll = 0
+            s.overlay = .Some(.Help)
+        }
+        .Gore(by) => {
+            let row: u64 = if s.overlay is .Some(.Settings(r)) { r } else { 0 }
+            return setting(mut s, row, by)
+        }
+        .Motion => return setting(mut s, 1, 1),
+        .Forgive => return setting(mut s, 2, 1),
+        .EditConfig => return setting(mut s, 3, 1),
+    }
+    .None
+}
+
+priv fn page(mut s: slayer.state.State, url: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    try { slayer.open.page(url)? } catch { slayer.Fault { text } => s.say(text) }
+}
+
+/// Turns one of the two answers of the last question around.
+priv fn flip(mut s: slayer.state.State, cursed: bool) {
+    let .Some(.Confirm(was)) = s.overlay.clone() else { return }
+    let q = was.clone()
+    if cursed { q.cursed = !q.cursed } else { q.live = !q.live }
+    s.overlay = .Some(.Confirm(q))
+}
+
+priv fn shift(mut s: slayer.state.State, by: i64) {
+    if s.overlay is .Some(o) {
+        if o is .Settings(row) {
+            s.overlay = .Some(.Settings(step(row, by, 4)))
+        } else {
+            s.scroll = step(s.scroll, by, 5001)
+        }
+        return
+    }
+    match s.pane {
+        .Apps => { s.app = step(s.app, by, s.apps.len()) }
+        .Kills => {
+            s.kill = step(s.kill, by, s.list().len())
+            s.place = 0
+        }
+        .Places => {
+            let n = if s.current() is .Some(f) { s.places(f).len() } else { 0u64 }
+            s.place = step(s.place, by, n)
+        }
+    }
+}
+
+priv fn toggle_app(mut s: slayer.state.State, i: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if i >= s.apps.len() { return }
+    let name = s.apps[i].name.clone()
+    if !s.apps[i].installed {
+        s.say("$name has no logs on this computer.")
+        return
+    }
+    let on = !s.apps[i].on
+    s.apps[i].on = on
+    s.cfg.switch(s.apps[i].id.clone(), on)
+    s.save("that")
+    s.kill = 0
+    s.place = 0
+    if on && !s.scanned.contains(i) { s.scan(.None) }
+}
+
+priv fn mark(mut s: slayer.state.State) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match s.pane {
+        .Apps => {
+            let app = s.app
+            toggle_app(mut s, app)
+        }
+        .Kills => {
+            if s.current() is .Some(i) {
+                if !s.marked.remove(i) { s.marked.insert(i) }
+                shift(mut s, 1)
+            }
+        }
+        .Places => {
+            if s.here() is .Some(h) {
+                let k = slayer.wipe.spare(h.0, h.1)
+                if !s.spared.remove(k) { s.spared.insert(k) }
+                shift(mut s, 1)
+            }
+        }
+    }
+}
+
+priv fn mark_all(mut s: slayer.state.State) {
+    let list = s.list()
+    let all = true
+    for i in list {
+        if !s.marked.contains(i) { all = false }
+    }
+    for i in list {
+        if all { let _ = s.marked.remove(i) } else { s.marked.insert(i) }
+    }
+}
+
+priv fn path(s: slayer.state.State) -> Option<str> {
+    let h = s.here() ?? return .None
+    .Some(s.report.sources[s.report.findings[h.0].places[h.1].source].path.clone())
+}
+
+priv fn edit(mut s: slayer.state.State) -> Option<slayer.open.Editor> needs { std.sys.Fs, std.sys.Env, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let h = s.here() ?? return .None
+    let p = s.report.findings[h.0].places[h.1].clone()
+    let from = s.report.sources[p.source].clone()
+    if from.kind != slayer.apps.Kind.Text || p.at is .Ghost {
+        // An editor can't do anything with a database.
+        s.look()
+        return .None
+    }
+    .Some(slayer.open.editor(s.cfg.set.editor, from.path, p.line))
+}
+
+priv fn ignore(mut s: slayer.state.State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let i = s.current() ?? return
+    s.cfg.ignore(s.report.findings[i].secret.clone())
+    s.save("that")
+    let findings: Vec<slayer.Finding> = []
+    let marked: std.Set<u64> = std.Set.new()
+    let spared: std.Set<u64> = std.Set.new()
+    for n in 0..s.report.findings.len() {
+        if n == i { continue }
+        let to = findings.len()
+        findings.push(s.report.findings[n].clone())
+        if s.marked.contains(n) { marked.insert(to) }
+        for p in 0..s.report.findings[n].places.len() {
+            if s.spared.contains(slayer.wipe.spare(n, p)) { spared.insert(slayer.wipe.spare(to, p)) }
+        }
+    }
+    s.report.findings = findings
+    s.report.trouble = []
+    s.marked = marked
+    s.spared = spared
+    s.ignored += 1
+    s.kill = step(s.kill, 0, s.list().len())
+    s.place = 0
+    s.say("Not a secret, then. It won't come up again.")
+}
+
+priv fn setting(mut s: slayer.state.State, row: u64, by: i64) -> Option<slayer.open.Editor> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process
+} {
+    if row == 0 {
+        s.cfg.set.gore = ((s.cfg.set.gore.to_i64() + by + 4) % 4).to_u64()
+        s.gore = slayer.gore.Gore.new(s.cfg.set.gore, 99)
+    } else if row == 1 {
+        s.cfg.set.motion = !s.cfg.set.motion
+    } else if row == 2 {
+        s.cfg.set.ignored = []
+        s.say("Forgotten. Rescan to see them again.")
+    }
+    s.save("that")
+    if row < 3 { return .None }
+    if s.cfg.home.is_some() {
+        s.say("This is a demo, it doesn't touch your settings.")
+        return .None
+    }
+    try { .Some(slayer.open.editor(s.cfg.set.editor, slayer.config.path()?, 1)) } catch { slayer.Fault { .. } => .None }
+}

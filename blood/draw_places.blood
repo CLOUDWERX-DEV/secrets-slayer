@@ -1,0 +1,89 @@
+/// Where a secret hides: every copy, and what can be done with it.
+namespace slayer.draw.places
+
+pub fn draw(mut p: slayer.draw.Pen, r: slayer.screen.Rect, mut s: slayer.state.State) {
+    p.fill(r, slayer.art.CRYPT)
+    p.pane(r, .Places)
+    let focus = s.pane == slayer.state.Pane.Places
+    let .Some(i) = s.current() else {
+        p.title(r, "WHERE IT HIDES", "", focus)
+        return
+    }
+    let places = s.places(i)
+    s.place = slayer.ascii.min(s.place, slayer.ascii.less(places.len(), 1))
+    p.title(r, "WHERE IT HIDES", "${s.place + 1} of ${places.len()}", focus)
+    let f = s.report.findings[i].clone()
+    let y = about(mut p, r, f)
+    let foot = r.bottom() - 1
+    let area = slayer.screen.rect(r.x, y + 1, r.w, slayer.art.high_int(foot - y - 2, 0))
+    let len = places.len().to_i64()
+    let top = slayer.draw.window(s.place.to_i64(), len, area.h)
+    let w = if len > area.h { r.w - 1 } else { r.w }
+    for n in top..slayer.art.low_int(len, top + area.h) {
+        line(mut p, area.line(n - top).wide(w), s, f, i, n.to_u64(), places[n.to_u64()], focus)
+    }
+    p.scrollbar(area, top, len)
+    let editable = !places.is_empty() && s.report.sources[f.places[places[s.place]].source].kind == slayer.apps.Kind.Text
+    let keys: Vec<(str, str, slayer.state.Act, bool)> = [
+        ("v", "look", .Look, true), ("e", "edit", .Edit, editable), ("f", "folder", .Folder, true),
+        ("i", "ignore", .Ignore, f.rule != slayer.scan.HUNTED), ("o", "revoke page", .RevokeThis, !f.revoke.is_empty()),
+    ]
+    let x = r.x
+    for k in keys {
+        if k.3 { x = p.button(x, foot, r.right(), k.0, k.1, k.2, false) }
+    }
+}
+
+/// What it is and why it's in the list. Returns the line after it.
+priv fn about(mut p: slayer.draw.Pen, r: slayer.screen.Rect, f: slayer.Finding) -> i64 {
+    let (x, right) = (r.x + 1, r.right() - 1)
+    let y = r.y + 1
+    let at = p.text(x, y, right, f.name, slayer.screen.on(slayer.art.BONE, slayer.art.CRYPT).bold())
+    p.put(at + 2, y, right, f.preview(), slayer.screen.on(slayer.art.EMBER, slayer.art.CRYPT))
+    let why = if f.rule == slayer.scan.HUNTED {
+        "The exact thing you typed."
+    } else {
+        match f.confidence {
+            .Sure => "Shaped exactly like a real one.",
+            .Likely => "The words around it say so.",
+            .Maybe => "Might be just a word, look first.",
+        }
+    }
+    p.put(x, y + 1, right, "${f.secret.len()} characters. $why", slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT))
+    if f.elsewhere == 0 { return y + 2 }
+    let more = slayer.term.plural(f.elsewhere, "more place", "more places")
+    let text = slayer.draw.fit("$more left out where it reads like a plain word. Hunt it to get those.", r.w - 2, false)
+    p.put(x, y + 2, right, text, slayer.screen.on(slayer.art.EMBER, slayer.art.CRYPT))
+    y + 3
+}
+
+priv fn line(
+    mut p: slayer.draw.Pen,
+    r: slayer.screen.Rect,
+    s: slayer.state.State,
+    f: slayer.Finding,
+    finding: u64,
+    n: u64,
+    which: u64,
+    focus: bool,
+) {
+    let place: view slayer.Place = f.places[which]
+    let from: view slayer.apps.Source = s.report.sources[place.source]
+    let here = s.place == n
+    let bg = if here && focus { slayer.art.SCAB } else if p.hot(r) { slayer.art.SLAB } else { slayer.art.CRYPT }
+    p.fill(r, bg)
+    p.hit(r, .PickPlace(n))
+    let spared = s.spared.contains(slayer.wipe.spare(finding, which)) || !s.marked.contains(finding)
+    p.put(r.x, r.y, r.right(), if here { "▌" } else { " " }, slayer.screen.on(slayer.art.FRESH, bg))
+    let mark = slayer.screen.on(if spared { slayer.art.DUST } else { slayer.art.FRESH }, bg).bold()
+    p.put(r.x + 1, r.y, r.right(), if spared { "·" } else { "†" }, mark)
+    let what = slayer.term.left(slayer.draw.fit("${s.apps[from.app].id} ${from.what}", 20, false), 20)
+    let a = p.text(r.x + 3, r.y, r.right(), "$what ", slayer.screen.on(slayer.art.ASH, bg))
+    let tail = if place.cursed.is_some() { " cursed" } else if place.at is .Ghost { " ghost" } else { "" }
+    let spot = if place.line > 0 { ":${place.line}" } else { "" }
+    let room = slayer.art.high_int(r.right() - a - (spot.len() + tail.len() + 1).to_i64(), 0)
+    let name = slayer.draw.fit(slayer.path.name(from.path), room, true)
+    a = p.text(a, r.y, r.right(), name, slayer.screen.on(if spared { slayer.art.DUST } else { slayer.art.BONE }, bg))
+    p.put(a, r.y, r.right(), spot, slayer.screen.on(slayer.art.EMBER, bg))
+    p.right(r.wide(r.w - 1), r.y, tail, slayer.screen.on(slayer.art.EMBER, bg))
+}

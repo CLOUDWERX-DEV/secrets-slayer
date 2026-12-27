@@ -1,0 +1,78 @@
+/// What a scan found, and where.
+namespace slayer
+
+pub enum At {
+    File { offset: u64 }
+    Cell { table: str, column: str, row: slayer.cells.Row, offset: u64 }
+    /// Left behind in the free space of a database, after the row was deleted or changed.
+    Ghost
+}
+
+pub fn At.offset(a: At) -> u64 {
+    match a {
+        .File { offset } => offset,
+        .Cell { offset, .. } => offset,
+        .Ghost => 0,
+    }
+}
+
+pub struct Place {
+    pub source: u64
+    pub at: At
+    /// Counted from 1. For a database, the row.
+    pub line: u64
+    pub len: u64
+    pub cursed: Option<slayer.apps.Curse>
+}
+
+pub struct Finding {
+    pub rule: str
+    pub name: str
+    pub confidence: slayer.rules.Confidence
+    pub secret: Secret
+    pub prefix: u64
+    pub revoke: str
+    pub places: Vec<Place>
+    /// Copies in ordinary text that were left out, because the value looks like a common word.
+    pub elsewhere: u64
+}
+
+pub fn Finding.preview(f: Finding) -> str { f.secret.preview(f.prefix) }
+
+/// How many copies are risky to change.
+pub fn Finding.cursed(f: Finding) -> u64 {
+    let n: u64 = 0
+    for p in f.places {
+        if p.cursed.is_some() { n += 1 }
+    }
+    n
+}
+
+pub struct Report {
+    pub sources: Vec<slayer.apps.Source> = []
+    pub findings: Vec<Finding> = []
+    pub trouble: Vec<str> = []
+    pub bytes: u64 = 0
+    pub took_ns: u64 = 0
+}
+
+/// Shared with whoever is watching. The scan stops soon after `cancel` is set.
+pub struct Progress {
+    pub total: std.sync.Atomic<u64>
+    pub done: std.sync.Atomic<u64>
+    pub found: std.sync.Atomic<u64>
+    pub cancel: std.sync.Atomic<bool>
+}
+
+pub fn Progress.new() -> Progress {
+    Progress {
+        total: std.sync.Atomic.new(0u64),
+        done: std.sync.Atomic.new(0u64),
+        found: std.sync.Atomic.new(0u64),
+        cancel: std.sync.Atomic.new(false),
+    }
+}
+
+pub fn Progress.stopped(p: Progress) -> bool { p.cancel.load(.Relaxed) }
+
+pub fn Progress.share(p: Progress) -> f64 { p.done.load(.Relaxed).to_f64() / slayer.ascii.max(p.total.load(.Relaxed), 1).to_f64() }

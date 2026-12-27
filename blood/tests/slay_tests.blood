@@ -1,0 +1,210 @@
+/// Slays the demo home and checks that every copy is gone and nothing else changed.
+namespace slayer.tests
+
+/// Every file with what's in it.
+priv fn files(home: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for e in slayer.walk.files(home, 99) { out.push((e.path.clone(), read(e.path))) }
+    out
+}
+
+priv fn hits(db: slayer.sql.Db, words: str) -> str needs { slayer.sql.Lib } fails { slayer.Fault } {
+    db.one("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?1", [slayer.sql.Val.Text(slayer.ascii.owned(std.bytes.of_str("\"$words\"")))])?
+}
+
+test "finds every demo secret in every app" {
+    provide { World } {
+        let home = folder("find")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let r = look(home)
+        assert r.trouble.is_empty()
+        assert r.findings.len() == 9
+        for want in list(f) {
+            let ok = false
+            for x in r.findings {
+                if std.text.from_utf8_lossy(x.secret.bytes()).trim() == want.1.trim() && x.confidence >= slayer.rules.Confidence.Likely { ok = true }
+            }
+            assert ok
+        }
+        let apps: std.Set<u64> = std.Set.new()
+        for x in r.findings {
+            for p in x.places { apps.insert(r.sources[p.source].app) }
+        }
+        assert apps.len() == 6
+    }
+}
+
+test "slaying leaves no copy and breaks nothing" {
+    provide { World } {
+        let home = folder("slay")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let before = files(home)
+        let r = look(home)
+        let out = slayer.wipe.wipe(r, all(r), slayer.wipe.Options { cursed: true, spare: std.Set.new() }, { _ => {} })?
+        assert out.skipped.is_empty() && out.notes.is_empty()
+        assert out.survivors == 0
+        assert look(home).findings.is_empty()
+        for x in files(home) {
+            let plain = if x.0.ends_with(".zst") { slayer.zstd.unpack(x.1)? } else { x.1.clone() }
+            for v in list(f) {
+                if !(v.0 == "openai" && x.0.ends_with("opencode.db")) { assert !has(plain, v.1) }
+            }
+            if !x.0.ends_with(".jsonl") { continue }
+            for was in before {
+                if was.0 == x.0 { assert was.1.len() == x.1.len() }
+            }
+            for l in std.text.from_utf8_lossy(x.1).split("\n") {
+                if !l.is_empty() { assert slayer.json.parse(std.bytes.of_str(l)).is_some() }
+            }
+        }
+        // The app is still signed in, and its other messages are as they were.
+        let oc = slayer.sql.Db.open("$home/.local/share/opencode/opencode.db", .Read)?
+        defer slayer.sql.Db.close(move oc)
+        assert oc.one("SELECT value FROM credential", [])? == f.openai
+        assert oc.one("SELECT data FROM session_part WHERE message_id = 'm2'", [])?.contains("wiring up the checkout")
+        // The search index knows the new text and forgot the old.
+        let h = slayer.sql.Db.open("$home/.hermes/state.db", .Write)?
+        defer slayer.sql.Db.close(move h)
+        assert hits(h, f.github)? == "0" && hits(h, "push with")? == "1"
+        h.script("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")?
+        // Every length in the binary format still adds up.
+        let agy = slayer.sql.Db.open("$home/.gemini/antigravity-cli/conversations/demo.db", .Read)?
+        defer slayer.sql.Db.close(move agy)
+        let q = agy.query("SELECT step_payload FROM steps WHERE idx = 0", [])?
+        defer slayer.sql.Query.end(move q)
+        assert q.next()?
+        let blob = (q.bytes(0, 0) ?? ([], false)).0
+        let text = std.text.from_utf8_lossy(blob.view_of()[3..])
+        assert slayer.ascii.same(slayer.demo.field(1, text), blob)
+        assert text.starts_with("use XXXX") && text.contains(" for the maps page and the db password: XXXX")
+    }
+}
+
+test "risky copies wait for a yes" {
+    provide { World } {
+        let home = folder("risky")
+        defer gone(home)
+        let _ = slayer.demo.build(home)?
+        let r = look(home)
+        let out = slayer.wipe.wipe(r, all(r), slayer.wipe.Options { spare: std.Set.new() }, { _ => {} })?
+        let (signed, saved): (u64, u64) = (0, 0)
+        for s in out.skipped {
+            if s.why == slayer.apps.Curse.Signed.why() { signed += 1 }
+            if s.why == slayer.apps.Curse.Snapshot.why() { saved += 1 }
+        }
+        assert signed == 1 && saved == 2
+        assert out.survivors == 0
+    }
+}
+
+test "a log in use is left alone" {
+    provide { World } {
+        let home = folder("live")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let chat = "$home/.pi/agent/sessions/--home-you-shop--/2026-12-01T10-00-00-000Z_demo.jsonl"
+        let text = read(chat)
+        std.sys.Fs.write(chat, text.clone())?
+        let out = slayer.wipe.wipe(hunt(home, f.aws), [0], slayer.wipe.Options { spare: std.Set.new() }, { _ => {} })?
+        assert slayer.ascii.same(read(chat), text)
+        let kept = false
+        for s in out.skipped {
+            if s.path == chat { kept = true }
+        }
+        assert kept
+        let next = slayer.wipe.wipe(hunt(home, f.aws), [0], slayer.wipe.Options { live: true, spare: std.Set.new() }, { _ => {} })?
+        assert next.skipped.is_empty() && !has(read(chat), f.aws)
+    }
+}
+
+test "a log that changed since the scan is not damaged" {
+    provide { World } {
+        let home = folder("changed")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let r = hunt(home, f.router)
+        let chat = "$home/.claude/history.jsonl"
+        let new = "{\"display\":\"something else entirely, and longer\"}\n${std.text.from_utf8_lossy(read(chat))}"
+        write(chat, new)
+        let out = slayer.wipe.wipe(r, [0], slayer.wipe.Options { live: true, cursed: true, spare: std.Set.new() }, { _ => {} })?
+        assert slayer.ascii.same(read(chat), std.bytes.of_str(new))
+        let told = false
+        for s in out.skipped {
+            if s.why.contains("changed since the scan") { told = true }
+        }
+        assert told
+    }
+}
+
+test "finds what a deleted message left behind" {
+    provide { World } {
+        let home = folder("ghost")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let path = "$home/.hermes/state.db"
+        {
+            let db = slayer.sql.Db.open(path, .Write)?
+            defer slayer.sql.Db.close(move db)
+            db.script("PRAGMA secure_delete = OFF; DELETE FROM messages WHERE id = 1; PRAGMA wal_checkpoint(TRUNCATE);")?
+        }
+        // SQLite leaves deleted text in the file.
+        assert has(read(path), f.github)
+        let r = hunt(home, f.github)
+        let ghost = false
+        for p in r.findings[0].places {
+            if p.at is .Ghost { ghost = true }
+        }
+        assert ghost
+        let out = slayer.wipe.wipe(r, [0], slayer.wipe.Options { live: true, cursed: true, spare: std.Set.new() }, { _ => {} })?
+        assert out.survivors == 0
+        assert !has(read(path), f.github)
+    }
+}
+
+test "a key in a key column is shown but never changed" {
+    provide { World } {
+        let home = folder("keyed")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let db = slayer.sql.Db.open("$home/.local/share/opencode/opencode.db", .Write)?
+        defer slayer.sql.Db.close(move db)
+        db.run("INSERT INTO session_part VALUES(?1, 0, 'text', '{}')", [.Text(slayer.ascii.owned(std.bytes.of_str(f.github)))])?
+        let r = hunt(home, f.github)
+        for p in r.findings[0].places { assert !(p.at is .Ghost) }
+        let out = slayer.wipe.wipe(r, [0], slayer.wipe.Options { live: true, cursed: true, spare: std.Set.new() }, { _ => {} })?
+        assert out.skipped.len() == 1 && out.survivors == 0
+        assert db.one("SELECT count(*) FROM session_part WHERE message_id = ?1", [.Text(slayer.ascii.owned(std.bytes.of_str(f.github)))])? == "1"
+    }
+}
+
+test "a backup is only made when asked for" {
+    provide { World } {
+        let home = folder("backup")
+        defer gone(home)
+        let f = slayer.demo.build(home)?
+        let dir = "$home/copies"
+        let _ = slayer.wipe.wipe(hunt(home, f.stripe), [0], slayer.wipe.Options { backup: .Some(dir.clone()), spare: std.Set.new() }, { _ => {} })?
+        let kept = files(dir)
+        assert kept.len() == 2
+        assert has(kept[0].1, f.stripe) || has(kept[1].1, f.stripe)
+    }
+}
+
+test "a common word is never slain everywhere" {
+    provide { World } {
+        let home = folder("common")
+        defer gone(home)
+        write(
+            "$home/.codex/sessions/a.jsonl",
+            "{\"text\":\"password: Zebra42kit\"}\n${std.text.repeat("{\"text\":\"we ship Zebra42kit on friday\"}\n", 200)}",
+        )
+        let r = look(home)
+        assert r.findings.len() == 1 && r.findings[0].places.len() == 1
+        assert r.findings[0].confidence == slayer.rules.Confidence.Maybe
+        assert r.findings[0].elsewhere == 200
+        let out = slayer.wipe.wipe(r, [0], slayer.wipe.Options { live: true, spare: std.Set.new() }, { _ => {} })?
+        assert out.total() == 1 && out.survivors == 0
+    }
+}

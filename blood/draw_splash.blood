@@ -1,0 +1,110 @@
+/// The way in: the name, the blood, and how far the first hunt is.
+namespace slayer.draw.splash
+
+priv const GREETS: str = "CLOUDWERX LAB PRESENTS  ▓▒░  SECRETS SLAYER  ░▒▓  digital food for the analog soul  ···  it reads your chat logs so nobody else gets to  ···  greets to everyone who ever pasted a password into a chat and said \"i'll change it later\"  ···  nothing leaves this computer  ···  rotate your keys  ···  "
+
+/// The colour of a pixel of the name: dithered, with a shine that goes over it.
+priv fn shade(x: i64, y: i64, t: f32) -> u32 {
+    let shine = ((x - y * 2).to_f32() - (t * 90.0) % 260.0).abs()
+    let base = if (x + y) % 2 == 0 {
+        slayer.art.mix(slayer.art.FRESH, slayer.art.CLOT, y.to_f32() / 15.0)
+    } else {
+        slayer.art.mix(slayer.art.FRESH, slayer.art.GORE, y.to_f32() / 13.0)
+    }
+    if shine < 5.0 { slayer.art.mix(base, slayer.art.BONE, 0.7 - shine / 8.0) } else { base }
+}
+
+/// Where the bar goes under the name.
+@derive(Copy)
+priv struct Under { y: i64, x: i64, w: i64 }
+
+priv fn large(mut c: slayer.art.Canvas, t: f32, glow: f32) -> Under {
+    let (skull_w, skull_h) = slayer.art.size(slayer.sprites.SKULL)
+    let name_w = slayer.art.big_width("SECRETS")
+    let with_skull = c.h > skull_h + 8 && c.w >= skull_w + name_w + 10
+    let beside = if with_skull { skull_w + 6 } else { 0 }
+    let left = (c.w - name_w - beside) / 2
+    let mid = c.h / 2 - 2
+    if with_skull {
+        let far = slayer.art.high(1.0 - t * 2.2, 0.0)
+        let drop = (far * far * -c.h.to_f32()).to_i64()
+        slayer.art.sprite(mut c, slayer.sprites.SKULL, left, slayer.art.high_int(mid - skull_h / 2 + 2 + drop, -60), glow)
+    }
+    let x = left + beside
+    slayer.art.big(mut c, "SECRETS", x, mid - 17, { a, b => shade(a, b, t) })
+    slayer.art.big(mut c, "SLAYER", x + 6, mid, { a, b => shade(a, b, t) })
+    for i in 0..slayer.art.big_width("SLAYER") / 4 {
+        // Blood runs off the letters, a little longer every second.
+        let at = x + 6 + i * 4 + i * 7 % 3
+        let long = slayer.art.between((t - 0.5) * (1 + i * 5 % 7).to_f32(), 0.0, (1 + i * i % 7).to_f32()).to_i64()
+        if !c.has(at, mid + 12) { continue }
+        for y in 0..long { c.set(at, mid + 13 + y, if y == long - 1 { slayer.art.FRESH } else { slayer.art.GORE }) }
+    }
+    Under { y: (mid + 23) / 2, x, w: name_w }
+}
+
+priv fn little(mut c: slayer.art.Canvas, glow: f32) -> Under {
+    let w = slayer.art.small_width("SECRETS")
+    let (mark_w, mark_h) = slayer.art.size(slayer.sprites.MARK)
+    let y = c.h / 2 - 20
+    if y > 2 { slayer.art.sprite(mut c, slayer.sprites.MARK, (c.w - mark_w) / 2, y, glow) } else { mark_h = 6 }
+    y = slayer.art.high_int(y, 0)
+    slayer.art.small(mut c, "SECRETS", (c.w - w) / 2, y + mark_h + 2, slayer.art.FRESH, slayer.art.GORE)
+    slayer.art.small(mut c, "SLAYER", (c.w - w) / 2 + 3, y + mark_h + 8, slayer.art.FRESH, slayer.art.GORE)
+    let bar = slayer.art.low_int(c.w, 48) - 4
+    Under { y: (y + mark_h + 16) / 2, x: (c.w - bar) / 2, w: bar }
+}
+
+pub fn draw(mut p: slayer.draw.Pen, area: slayer.screen.Rect, mut s: slayer.state.State) needs { slayer.art.Maths } {
+    let t: f32 = if s.splash is .Some(when) && s.cfg.set.motion { s.since(when) } else { 9.0 }
+    dust(mut p, area, t)
+    s.gore.curtain(mut p.buf, slayer.screen.rect(0, 0, area.w, area.h * 2 / 5))
+    let c = slayer.art.Canvas.over(area)
+    let glow = slayer.art.Maths.sin(t * 5.0) * 0.5 + 0.5
+    let under = if c.w >= slayer.art.big_width("SECRETS") + 4 { large(mut c, t, glow) } else { little(mut c, glow) }
+    c.halo(slayer.art.PIT)
+    c.draw(mut p.buf, area)
+    let y = slayer.art.high_int(slayer.art.low_int(under.y, area.h - 5), 0)
+    let (share, seen): (f64, u64) = (1.0, 0)
+    if s.job is .Some(.Scan { .. }) {
+        share = if s.share > 1.0 { 1.0 } else { s.share }
+        seen = s.seen
+    } else {
+        for f in s.report.findings { seen += f.places.len() }
+    }
+    p.fill(slayer.screen.rect(under.x, y, under.w, 3), slayer.art.PIT)
+    let r = slayer.screen.rect(under.x, y + 1, under.w, 1)
+    p.bar(r, share, if share < 1.0 { "hunting  ${slayer.term.decimal(share * 100.0, 0)}%" } else { "the hunt is done" })
+    let line = "$seen suspects  ·  any key to go in"
+    let x = r.x + slayer.art.high_int(under.w - slayer.term.width(line).to_i64(), 0) / 2
+    p.put(x, r.y + 1, r.right(), line, slayer.screen.on(slayer.art.ASH, slayer.art.PIT))
+    greets(mut p, slayer.screen.rect(0, area.h - 1, area.w, 1), t)
+    p.right(area, area.h - 2, " v${slayer.VERSION} ", slayer.screen.on(slayer.art.DUST, slayer.art.PIT))
+}
+
+/// Shading in the corners, the way old ANSI screens filled their edges.
+priv fn dust(mut p: slayer.draw.Pen, area: slayer.screen.Rect, t: f32) needs { slayer.art.Maths } {
+    let (w, h) = (area.w.to_f32(), area.h.to_f32())
+    for y in 0..area.h {
+        for x in 0..area.w {
+            let (fx, fy) = (x.to_f32(), y.to_f32())
+            let (dx, dy) = ((fx / w - 0.5).abs() * 2.0, (fy / h - 0.5).abs() * 2.0)
+            let wave = slayer.art.Maths.sin(fx * 0.35 + fy * 0.8 + t * 0.6) * 0.10 + slayer.art.Maths.cos(fx * 0.11 - fy * 0.5) * 0.08
+            let v = dx * dx * 0.75 + dy * dy * 0.45 + wave
+            if !(v > 0.70) { continue }
+            let c = slayer.art.mix(slayer.art.PIT, slayer.art.SCAB, if v > 1.05 { 0.9 } else { 0.8 })
+            let ch = if v > 1.05 { "▓" } else if v > 0.88 { "▒" } else { "░" }
+            p.put(x, y, area.right(), ch, slayer.screen.on(c, slayer.art.PIT))
+        }
+    }
+}
+
+priv fn greets(mut p: slayer.draw.Pen, r: slayer.screen.Rect, t: f32) {
+    p.fill(r, slayer.art.SCAB)
+    let line: Vec<std.text.Char> = []
+    for c in GREETS.chars() { line.push(c) }
+    let off = (t * 14.0).to_u64()
+    let text = ""
+    for i in 0..r.w.to_u64() { text.push_char(line[(i + off) % line.len()]) }
+    p.put(r.x, r.y, r.right(), text, slayer.screen.on(slayer.art.BONE, slayer.art.SCAB).bold())
+}

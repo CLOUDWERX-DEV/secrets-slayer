@@ -1,0 +1,30 @@
+namespace slayer
+
+/// Something that went wrong, in words for the person.
+@derive(Show)
+pub struct Fault { pub text: str }
+
+/// What the system said, the way Rust writes it: the message and the number.
+pub fn io_text(e: std.sys.IoError) -> str {
+    let code: i32 = match e.kind {
+        .NotPermitted => 1,
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .BrokenPipe => 32,
+        .WouldBlock => std.os.EAGAIN,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .TimedOut => std.os.ETIMEDOUT,
+        .Other { code } => code,
+        .UnexpectedEof => return "failed to fill whole buffer",
+    }
+    "${e.kind.message()} (os error $code)"
+}
+
+pub fn io_fault(e: std.sys.IoError) -> Fault { Fault { text: io_text(e) } }
+
+/// The same, with what was being done in front.
+pub fn io_context(what: str, e: std.sys.IoError) -> Fault { Fault { text: "$what: ${io_text(e)}" } }

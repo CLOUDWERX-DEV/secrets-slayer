@@ -1,0 +1,151 @@
+/// What `--help` says for every command. « is bold, ‗ underlined and » back to normal.
+namespace slayer.help
+
+pub const TOP: str = r#"Hunts down passwords, API keys and tokens in your AI coding chat logs and X's them out.
+
+«‗Usage:» «slayer» [OPTIONS] [COMMAND]
+
+«‗Commands:»
+  «scan»         List the secrets in your logs. Values are never printed
+  «slay»         Replace the secrets in your logs with X's
+  «hunt»         Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy
+  «apps»         Show the apps, or switch some on or off
+  «rules»        List what it looks for
+  «config»       Where the settings file is
+  «completions»  Print tab completions for your shell
+  «help»         Print this message or the help of the given subcommand(s)
+
+«‗Options:»
+      «--demo»     Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»     Print help
+  «-V», «--version»  Print version
+
+Run it without a command for the full-screen version. Try it safely with `slayer --demo`.
+"#
+
+pub const SCAN: str = r#"List the secrets in your logs. Values are never printed
+
+«‗Usage:» «slayer scan» [OPTIONS]
+
+«‗Options:»
+  «-a», «--app» <APP>      Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off
+      «--least» <LEAST>  How sure it has to be [default: likely] [possible values: sure, likely, maybe]
+  «-p», «--places»         List every place, not just the count
+      «--json»           Print JSON. It has no values in it either
+      «--check»          Exit with 1 when something is found, for scripts
+      «--demo»           Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»           Print help
+"#
+
+pub const SLAY: str = r#"Replace the secrets in your logs with X's
+
+«‗Usage:» «slayer slay» [OPTIONS]
+
+«‗Options:»
+  «-a», «--app» <APP>        
+      «--least» <LEAST>    [default: likely] [possible values: sure, likely, maybe]
+  «-y», «--yes»              Don't ask first
+  «-n», «--dry-run»          Show what would happen and change nothing
+      «--cursed»           Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files
+      «--live»             Also change logs that are in use
+      «--backup» <FOLDER>  Copy every log to this folder first. Those copies still have the secrets in them!
+      «--demo»             Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»             Print help
+"#
+
+pub const HUNT: str = r#"Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy
+
+«‗Usage:» «slayer hunt» [OPTIONS]
+
+«‗Options:»
+  «-a», «--app» <APP>        
+      «--env» <FILE>       Hunt every value in a .env file instead
+      «--stdin»            Read the secret from stdin, one per line
+  «-y», «--yes»              Don't ask first
+  «-n», «--dry-run»          Show what would happen and change nothing
+      «--cursed»           Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files
+      «--live»             Also change logs that are in use
+      «--backup» <FOLDER>  Copy every log to this folder first. Those copies still have the secrets in them!
+      «--demo»             Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»             Print help
+"#
+
+pub const APPS: str = r#"Show the apps, or switch some on or off
+
+«‗Usage:» «slayer apps» [OPTIONS] [COMMAND]
+
+«‗Commands:»
+  «on»    
+  «off»   
+  «help»  Print this message or the help of the given subcommand(s)
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const RULES: str = r#"List what it looks for
+
+«‗Usage:» «slayer rules» [OPTIONS]
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const CONFIG: str = r#"Where the settings file is
+
+«‗Usage:» «slayer config» [OPTIONS]
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const COMPLETIONS: str = r#"Print tab completions for your shell
+
+«‗Usage:» «slayer completions» [OPTIONS] <SHELL>
+
+«‗Arguments:»
+  <SHELL>  [possible values: bash, elvish, fish, powershell, zsh]
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const APPS_ON: str = r#"«‗Usage:» «slayer apps on» [OPTIONS] [APPS]...
+
+«‗Arguments:»
+  [APPS]...  
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const APPS_OFF: str = r#"«‗Usage:» «slayer apps off» [OPTIONS] [APPS]...
+
+«‗Arguments:»
+  [APPS]...  
+
+«‗Options:»
+      «--demo»  Use a pretend home full of made-up secrets, so you can try everything
+  «-h», «--help»  Print help
+"#
+
+pub const HELP: str = r#"Print this message or the help of the given subcommand(s)
+
+«‗Usage:» «slayer help» [COMMAND]...
+
+«‗Arguments:»
+  [COMMAND]...  Print help for the subcommand(s)
+"#
+
+pub const APPS_HELP: str = r#"Print this message or the help of the given subcommand(s)
+
+«‗Usage:» «slayer apps help» [COMMAND]...
+
+«‗Arguments:»
+  [COMMAND]...  Print help for the subcommand(s)
+"#

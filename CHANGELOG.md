@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased (2026-12-27)
+
+* The whole thing again, written in [Blood](https://github.com/anomalyco/blood). It's in `blood/`, and it has the same commands, the same screens and the same results as the Rust one. The Rust one didn't change and is still what a release gives you.
+
 ## 0.1.0 (2026-12-26)
 
 The first one.

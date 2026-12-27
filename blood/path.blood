@@ -1,0 +1,69 @@
+/// Paths as text, joined and taken apart the way Rust's `Path` does it.
+namespace slayer.path
+
+pub fn join(base: str, more: str) -> str {
+    if more.starts_with("/") || base.is_empty() { return more.clone() }
+    if base.ends_with("/") { "$base$more" } else { "$base/$more" }
+}
+
+/// The parts between slashes, without empty ones and dots. The first one is "/" when the path starts at the root.
+pub fn parts(p: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.starts_with("/") { out.push("/") }
+    let first = true
+    for x in p.split("/") {
+        if !x.is_empty() && (x != "." || (first && !p.starts_with("/"))) { out.push(x.clone()) }
+        first = false
+    }
+    out
+}
+
+pub fn from_parts(v: [str]) -> str {
+    let out = ""
+    for x in v {
+        if !out.is_empty() && !out.ends_with("/") { out.push("/") }
+        out.push(x)
+    }
+    out
+}
+
+pub fn name(p: str) -> str {
+    let v = parts(p)
+    if v.is_empty() { return "" }
+    let last = v[v.len() - 1].clone()
+    if last == "/" || last == ".." { "" } else { last }
+}
+
+pub fn parent(p: str) -> str {
+    let v = parts(p)
+    if v.len() < 2 { return "" }
+    from_parts(v.view_of()[..v.len() - 1])
+}
+
+/// What comes after the last dot of the name.
+pub fn extension(p: str) -> str {
+    let n = name(p)
+    let i = n.len()
+    while i > 1 {
+        i -= 1
+        if n.byte(i) == '.' { return n[i + 1..].clone() }
+    }
+    ""
+}
+
+/// `p` without `base` in front, counted in whole parts.
+pub fn below(p: str, base: str) -> Option<str> {
+    let (a, b) = (parts(p), parts(base))
+    if b.len() > a.len() { return .None }
+    for i in 0..b.len() {
+        if a[i] != b[i] { return .None }
+    }
+    .Some(from_parts(a.view_of()[b.len()..]))
+}
+
+/// A path for the screen: the home folder becomes `~`.
+pub fn short(p: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return p.clone() }
+    if below(p, home) is .Some(rest) { "~/$rest" } else { p.clone() }
+}

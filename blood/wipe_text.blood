@@ -1,0 +1,116 @@
+/// Masks secrets inside a text log. The file keeps its length, its place on disk and its date, so an app that has it
+/// open, or that remembers where a record starts, never notices.
+namespace slayer.wipe.text
+
+priv fn over(mut all: Vec<u8>, at: u64, with: [u8]) {
+    for i in 0..with.len() { all[at + i] = with[i] }
+}
+
+/// Applies marks that share a line, if the record still reads the same afterwards. `was` is the log before any change.
+/// Says why not when it doesn't.
+priv fn apply(was: [u8], mut all: Vec<u8>, whole: Option<slayer.json.Value>, marks: [slayer.wipe.Mark]) -> Option<str> {
+    let end: u64 = 0
+    for m in marks {
+        let to = m.offset + m.len
+        if to > was.len() || !slayer.wipe.still_there(m.secret, was[m.offset..to]) { return .Some("the log changed since the scan") }
+        end = slayer.ascii.max(end, to)
+    }
+    if marks.is_empty() { return .None }
+    let (lo, line_end) = slayer.feed.line_around(all, marks[0].offset)
+    let hi = slayer.ascii.max(line_end, end)
+    let old = slayer.ascii.owned(all.view_of()[lo..hi])
+    for m in marks { over(mut all, m.offset, slayer.wipe.blank(was[m.offset..m.offset + m.len])) }
+    let broken = false
+    if slayer.json.parse(old) is .Some(before) {
+        broken = if slayer.json.parse(all.view_of()[lo..hi]) is .Some(after) { !slayer.json.same_shape(before, after) } else { true }
+    } else if whole is .Some(before) {
+        broken = if slayer.json.parse(all) is .Some(after) { !slayer.json.same_shape(before, after) } else { true }
+    }
+    if broken {
+        over(mut all, lo, old)
+        return .Some("masking it would break the record it's in")
+    }
+    .None
+}
+
+/// Masks every mark in one log. Returns the marks that had to stay, with the reason.
+pub fn wipe(
+    path: str,
+    kind: slayer.apps.Kind,
+    marks: Vec<slayer.wipe.Mark>,
+) -> Vec<slayer.wipe.Stay> needs { std.sys.Fs, std.sys.Process, slayer.wipe.Mode, slayer.zstd.Zstd, slayer.sql.Lib } fails { slayer.Fault } {
+    let meta = try { std.sys.Fs.stat(path)? } catch { e => fail slayer.io_fault(e) }
+    let raw = try { std.sys.Fs.read(path)? } catch { e => fail slayer.io_fault(e) }
+    let all = if kind == .Zstd { slayer.zstd.unpack(raw)? } else { raw }
+    let whole: Option<slayer.json.Value> = if slayer.path.extension(path) == "json" { slayer.json.parse(all) } else { .None }
+    let was = all.clone()
+    let order: Vec<u64> = []
+    for i in 0..marks.len() { order.push(i) }
+    order.sort_by { a, b => marks[a].offset.cmp(marks[b].offset) }
+    let stay: Vec<slayer.wipe.Stay> = []
+    let writes: Vec<u64> = []
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from + 1
+        while to < order.len() && same_line(was, marks[order[to - 1]].offset, marks[order[to]].offset) { to += 1 }
+        let together: Vec<slayer.wipe.Mark> = []
+        for i in from..to { together.push(marks[order[i]].clone()) }
+        if apply(was, mut all, whole, together).is_none() {
+            for i in from..to { writes.push(order[i]) }
+        } else {
+            for i in from..to {
+                let k = order[i]
+                if apply(was, mut all, whole, [marks[k].clone()]) is .Some(why) {
+                    stay.push(slayer.wipe.Stay { mark: k, why: why.clone() })
+                } else {
+                    writes.push(k)
+                }
+            }
+        }
+        from = to
+    }
+    if writes.is_empty() { return stay }
+    if kind == .Zstd {
+        swap(path, meta, slayer.zstd.pack(all))?
+        return stay
+    }
+    let fd = try { std.sys.Fs.open(path, .ReadWrite)? } catch { e => fail slayer.io_context("can't write to it", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        if std.sys.Fs.size(fd)? < meta.len { fail slayer.Fault { text: "the app rewrote this log just now; scan again" } }
+        for i in writes {
+            let at = marks[i].offset
+            let end = at + marks[i].len
+            while at < end { at += std.sys.Fs.write_at(fd, at, all.view_of()[at..end])? }
+        }
+        std.sys.Fs.sync(fd, .Stable)?
+        std.sys.Fs.set_times_fd(fd, .Omit, .At { value: meta.modified })?
+    } catch {
+        slayer.Fault { text } => fail slayer.Fault { text },
+        std.sys.IoError { kind, path: p } => fail slayer.io_fault(std.sys.IoError { kind, path: p }),
+    }
+    stay
+}
+
+priv fn same_line(was: [u8], a: u64, b: u64) -> bool { b <= was.len() && !slayer.ascii.has(was[a..b], '\n') }
+
+/// Puts a new file in the place of the old one, with its date and permissions.
+priv fn swap(path: str, meta: std.sys.Stat, bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Process, slayer.wipe.Mode } fails { slayer.Fault } {
+    let new = slayer.path.join(slayer.path.parent(path), ".slayer-${std.sys.Process.pid()}.tmp")
+    try {
+        {
+            let fd = std.sys.Fs.open(new, .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            slayer.wipe.set_mode(new, meta.mode.to_u32() & 0o7777)
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.set_times_fd(fd, .Omit, .At { value: meta.modified })?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.rename(new, path)?
+    } catch {
+        e => {
+            std.sys.Fs.remove(new) ?? ()
+            fail slayer.io_fault(e)
+        }
+    }
+}

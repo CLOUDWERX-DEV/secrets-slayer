@@ -1,0 +1,92 @@
+/// The settings file: which apps are on, what to ignore, and how much blood there is.
+namespace slayer.config
+
+pub struct Config {
+    pub set: slayer.settings.Settings
+    priv file: Option<str>
+    /// The pretend home of a demo.
+    pub home: Option<str>
+}
+
+pub fn path() -> str needs { std.sys.Env } fails { slayer.Fault } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail slayer.Fault { text: "no home folder" } }
+    let dir = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if !dir.starts_with("/") { dir = slayer.path.join(home, ".config") }
+    slayer.path.join(dir, "secrets-slayer/config.toml")
+}
+
+priv fn fresh_salt() -> str needs { std.sys.Random } fails { slayer.Fault } {
+    let bytes = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => fail slayer.Fault { text: "no random numbers on this computer" } }
+    let out = ""
+    let hex = "0123456789abcdef"
+    for b in bytes {
+        out.push_char(std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
+        out.push_char(std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
+    }
+    out
+}
+
+pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { slayer.Fault } { Config.read(path()?)? }
+
+pub fn Config.read(file: str) -> Config needs { std.sys.Fs, std.sys.Random } fails { slayer.Fault } {
+    let set = try { slayer.settings.read(std.sys.Fs.read_text(file)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => slayer.settings.Settings {},
+        std.sys.IoError { kind, path } => fail slayer.io_context(file, std.sys.IoError { kind, path }),
+        std.Malformed { .. } => fail slayer.Fault { text: "$file: stream did not contain valid UTF-8" },
+        slayer.Fault { text } => fail slayer.Fault { text: "your settings in $file have a mistake: $text" },
+    }
+    if set.salt.is_empty() { set.salt = fresh_salt()? }
+    set.gore = slayer.ascii.min(set.gore, 3)
+    Config { set, file: .Some(file.clone()), home: .None }
+}
+
+/// Settings for a demo: nothing is read from or written to the real ones.
+pub fn Config.demo(home: str) -> Config {
+    Config { set: slayer.settings.Settings { salt: "demo" }, file: .None, home: .Some(home.clone()) }
+}
+
+pub fn Config.save(c: Config) needs { std.sys.Fs, std.sys.Process } fails { slayer.Fault } {
+    let .Some(file) = c.file else { return }
+    let dir = slayer.path.parent(file)
+    let new = slayer.path.join(dir, ".config-${std.sys.Process.pid()}.tmp")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .Truncate, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, slayer.settings.written(c.set))?
+    } catch { e => fail slayer.io_fault(e) }
+    try { std.sys.Fs.rename(new, file)? } catch { e => fail slayer.io_context("saving $file", e) }
+}
+
+pub fn Config.detect(c: Config) -> Vec<slayer.apps.App> needs { std.sys.Env, std.sys.Fs } {
+    slayer.apps.detect(c.home, c.set.apps, c.set.off)
+}
+
+pub fn Config.rules(c: Config) -> slayer.rules.Rules fails { slayer.Fault } {
+    try { slayer.rules.Rules.new(c.set.rules)? } catch { slayer.rules.BadRule { what } => fail slayer.Fault { text: what } }
+}
+
+pub fn Config.switch(mut c: Config, id: str, on: bool) {
+    c.set.off.retain { o => o != id }
+    if !on { c.set.off.push(id.clone()) }
+}
+
+priv fn listed(v: Vec<str>, x: str) -> bool {
+    for y in v {
+        if y == x { return true }
+    }
+    false
+}
+
+pub fn Config.ignore(mut c: Config, s: slayer.Secret) {
+    let f = s.fingerprint(c.set.salt)
+    if !listed(c.set.ignored, f) { c.set.ignored.push(f) }
+}
+
+/// Takes the ignored values out of a report. Returns how many there were.
+pub fn Config.drop_ignored(c: Config, mut r: slayer.Report) -> u64 {
+    let before = r.findings.len()
+    r.findings.retain { f => f.rule == slayer.scan.HUNTED || !listed(c.set.ignored, f.secret.fingerprint(c.set.salt)) }
+    before - r.findings.len()
+}

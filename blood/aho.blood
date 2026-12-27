@@ -1,0 +1,192 @@
+/// Looks for many words at once (Aho-Corasick). It can report every match, or the leftmost and longest one.
+namespace slayer.aho
+
+priv const NONE: u32 = 4294967295
+
+/// A state with one way on keeps it inline. One with more has a row in `rows`.
+pub struct Finder {
+    priv class: Vec<u8>
+    priv classes: u64
+    priv rows: Vec<u32>
+    priv row: Vec<u32>
+    priv only_class: Vec<u8>
+    priv only_next: Vec<u32>
+    priv fail: Vec<u32>
+    priv depth: Vec<u32>
+    /// The first word that ends at a state, and the next state down the chain that ends one.
+    priv word: Vec<u32>
+    priv more: Vec<u32>
+    /// The next word with the same text.
+    priv twin: Vec<u32>
+    priv lens: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Found { pub word: u64, pub start: u64, pub end: u64 }
+
+priv fn child(f: Finder, s: u64, c: u8) -> u32 {
+    let r = f.row[s]
+    if r != NONE { return f.rows[r.to_u64() + c.to_u64()] }
+    if f.only_next[s] != NONE && f.only_class[s] == c { f.only_next[s] } else { NONE }
+}
+
+priv fn new_state(mut f: Finder, depth: u32) -> u32 {
+    let id = f.fail.len().to_u32()
+    f.row.push(NONE)
+    f.only_class.push(0)
+    f.only_next.push(NONE)
+    f.fail.push(0)
+    f.depth.push(depth)
+    f.word.push(NONE)
+    f.more.push(NONE)
+    id
+}
+
+priv fn widen(mut f: Finder, s: u64) {
+    if f.row[s] != NONE { return }
+    let at = f.rows.len()
+    for _ in 0..f.classes { f.rows.push(NONE) }
+    if f.only_next[s] != NONE { f.rows[at + f.only_class[s].to_u64()] = f.only_next[s] }
+    f.row[s] = at.to_u32()
+}
+
+priv fn connect(mut f: Finder, s: u64, c: u8, to: u32) {
+    if f.row[s] == NONE && f.only_next[s] == NONE {
+        f.only_class[s] = c
+        f.only_next[s] = to
+        return
+    }
+    widen(mut f, s)
+    f.rows[f.row[s].to_u64() + c.to_u64()] = to
+}
+
+/// `fold` matches ASCII letters in either case. The words have to be lowercase then.
+pub fn Finder.new(words: Vec<Vec<u8>>, fold: bool) -> Finder {
+    let class: Vec<u8> = Vec.filled(256, 0)
+    let classes: u64 = 1
+    for w in words {
+        for b in w {
+            if class[b.to_u64()] == 0 && classes < 256 {
+                class[b.to_u64()] = classes.to_u8()
+                classes += 1
+            }
+        }
+    }
+    if fold {
+        for b in 0u64..256 { class[b] = class[slayer.ascii.to_lower(b.to_u8()).to_u64()] }
+    }
+    let f = Finder {
+        class, classes, rows: [], row: [], only_class: [], only_next: [], fail: [], depth: [], word: [], more: [], twin: [], lens: [],
+    }
+    let _ = new_state(mut f, 0)
+    widen(mut f, 0)
+    for i in 0..words.len() {
+        let s: u64 = 0
+        for b in words[i] {
+            let c = f.class[b.to_u64()]
+            let next = child(f, s, c)
+            if next == NONE {
+                next = new_state(mut f, f.depth[s] + 1)
+                connect(mut f, s, c, next)
+            }
+            s = next.to_u64()
+        }
+        f.twin.push(NONE)
+        f.lens.push(words[i].len().to_u32())
+        if f.word[s] == NONE {
+            f.word[s] = i.to_u32()
+        } else {
+            let w = f.word[s].to_u64()
+            while f.twin[w] != NONE { w = f.twin[w].to_u64() }
+            f.twin[w] = i.to_u32()
+        }
+    }
+    link(mut f)
+    f
+}
+
+priv fn link(mut f: Finder) {
+    let queue: Vec<u32> = [0]
+    let at: u64 = 0
+    while at < queue.len() {
+        let s = queue[at].to_u64()
+        at += 1
+        for k in 0..f.classes {
+            let c = k.to_u8()
+            let to = child(f, s, c)
+            if to == NONE { continue }
+            queue.push(to)
+            if s == 0 { continue }
+            let back = f.fail[s].to_u64()
+            let hop = child(f, back, c)
+            while hop == NONE && back != 0 {
+                back = f.fail[back].to_u64()
+                hop = child(f, back, c)
+            }
+            let down: u32 = if hop == NONE { 0 } else { hop }
+            f.fail[to.to_u64()] = down
+            f.more[to.to_u64()] = if f.word[down.to_u64()] != NONE { down } else { f.more[down.to_u64()] }
+        }
+    }
+    // The start never fails: what it doesn't know leads back to it.
+    for k in 0..f.classes {
+        if f.rows[k] == NONE { f.rows[k] = 0 }
+    }
+}
+
+@inline priv fn step(f: Finder, from: u64, c: u8) -> u64 {
+    let s = from
+    while true {
+        let r = f.row[s]
+        if r != NONE {
+            let next = f.rows[r.to_u64() + c.to_u64()]
+            if next != NONE { return next.to_u64() }
+        } else if f.only_class[s] == c && f.only_next[s] != NONE {
+            return f.only_next[s].to_u64()
+        }
+        s = f.fail[s].to_u64()
+    }
+    0
+}
+
+/// Every match, also the ones inside others: by where they end, the longest first.
+pub fn Finder.each(f: Finder, buf: [u8], sink: Found -> () from { sink }) {
+    let s: u64 = 0
+    for i in 0..buf.len() {
+        s = step(f, s, f.class[buf[i].to_u64()])
+        if s == 0 { continue }
+        let at: u32 = if f.word[s] != NONE { s.to_u32() } else { f.more[s] }
+        while at != NONE {
+            let w = f.word[at.to_u64()]
+            while w != NONE {
+                sink(Found { word: w.to_u64(), start: i + 1 - f.lens[w.to_u64()].to_u64(), end: i + 1 })
+                w = f.twin[w.to_u64()]
+            }
+            at = f.more[at.to_u64()]
+        }
+    }
+}
+
+/// The first match from `from` on, and of the ones that start there the longest.
+pub fn Finder.next(f: Finder, buf: [u8], from: u64) -> Option<Found> {
+    let s: u64 = 0
+    let best: Option<Found> = .None
+    let i = from
+    while i < buf.len() {
+        s = step(f, s, f.class[buf[i].to_u64()])
+        i += 1
+        if s == 0 {
+            if best.is_some() { return best }
+            continue
+        }
+        if best is .Some(b) && i - f.depth[s].to_u64() > b.start { return best }
+        let at: u32 = if f.word[s] != NONE { s.to_u32() } else { f.more[s] }
+        if at != NONE {
+            let w = f.word[at.to_u64()].to_u64()
+            let start = i - f.lens[w].to_u64()
+            let better = if best is .Some(b) { start <= b.start } else { true }
+            if better { best = .Some(Found { word: w, start, end: i }) }
+        }
+    }
+    best
+}

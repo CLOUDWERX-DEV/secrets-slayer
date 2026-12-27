@@ -1,0 +1,494 @@
+/// Says what's wrong with a pattern in the words of Rust's regex library, which most answers online use, and draws a mark
+/// under the place.
+namespace slayer.blame
+
+struct Mistake { from: u64, to: u64, why: str, also: Option<(u64, u64)> = .None }
+
+/// Reads through a pattern the way that library does, up to the first mistake.
+struct Reader {
+    p: Vec<u32>
+    at: u64 = 0
+    /// Whether spaces and comments are skipped (the x flag), here and in the groups around here.
+    loose: bool = false
+    groups: Vec<(u64, u64, bool, Option<u64>)> = []
+    names: Vec<(str, u64, u64)> = []
+    /// Where the last whole piece started, if something can be repeated here, and if it's a repetition already.
+    piece: Option<u64> = .None
+    repeated: bool = false
+    /// What to add where, so that the matcher here reads it too.
+    edits: Vec<(u64, str)> = []
+}
+
+priv const EARLY: str = "incomplete escape sequence, reached end of pattern prematurely"
+
+priv fn Reader.end(r: Reader) -> bool { r.at >= r.p.len() }
+
+priv fn Reader.now(r: Reader) -> u32 { if r.at < r.p.len() { r.p[r.at] } else { 0 } }
+
+priv fn Reader.is(r: Reader, c: u32) -> bool { r.at < r.p.len() && r.p[r.at] == c }
+
+/// Steps over one character. False at the end.
+priv fn Reader.bump(mut r: Reader) -> bool {
+    if r.end() { return false }
+    r.at += 1
+    !r.end()
+}
+
+priv fn is_space(c: u32) -> bool { (c >= 9 && c <= 13) || c == ' ' || c == 0x85 || c == 0x200E || c == 0x200F || c == 0x2028 || c == 0x2029 }
+
+priv fn Reader.skip(mut r: Reader) {
+    if !r.loose { return }
+    while !r.end() {
+        if is_space(r.now()) {
+            r.at += 1
+        } else if r.is('#') {
+            while !r.end() && !r.is('\n') { r.at += 1 }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn Reader.step(mut r: Reader) -> bool {
+    if !r.bump() { return false }
+    r.skip()
+    !r.end()
+}
+
+priv fn Reader.sees(r: Reader, s: str) -> bool {
+    for i in 0..s.len() {
+        if r.at + i >= r.p.len() || r.p[r.at + i] != s.byte(i).to_u32() { return false }
+    }
+    true
+}
+
+priv fn Reader.takes(mut r: Reader, s: str) -> bool {
+    if !r.sees(s) { return false }
+    r.at += s.len()
+    true
+}
+
+/// The character after this one, past spaces when they don't count.
+priv fn Reader.next(r: Reader) -> u32 {
+    let i = r.at + 1
+    while r.loose && i < r.p.len() && is_space(r.p[i]) { i += 1 }
+    if i < r.p.len() { r.p[i] } else { 0 }
+}
+
+priv fn bad(from: u64, to: u64, why: str) -> Mistake { Mistake { from, to, why: why.clone() } }
+
+priv fn Reader.here(r: Reader, why: str) -> Mistake { bad(r.at, r.at + 1, why) }
+
+priv fn is_hex(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+priv fn digit(c: u32) -> u64 { if c <= '9' { (c - '0').to_u64() } else { ((c | 32) - 'a').to_u64() + 10 } }
+
+priv fn is_letter(c: u32) -> bool { ((c | 32) >= 'a' && (c | 32) <= 'z') || c >= 128 }
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Everything, or the first mistake.
+priv fn Reader.all(mut r: Reader) fails { Mistake } {
+    while true {
+        r.skip()
+        if r.end() { break }
+        let c = r.now()
+        let start = r.at
+        if c == '(' {
+            r.open()?
+        } else if c == ')' {
+            if r.groups.is_empty() { fail r.here("unopened group") }
+            let g = r.groups.remove(r.groups.len() - 1) ?? (0, 0, false, .None)
+            r.loose = g.2
+            r.at += 1
+            r.piece = .Some(g.0)
+            r.repeated = false
+        } else if c == '|' {
+            r.at += 1
+            r.piece = .None
+        } else if c == '?' || c == '*' || c == '+' {
+            if r.piece.is_none() { fail r.here("repetition operator missing expression") }
+            r.wrap()
+            r.at += 1
+            if r.is('?') { r.at += 1 }
+        } else if c == '{' {
+            if r.piece.is_none() { fail r.here("repetition operator missing expression") }
+            r.wrap()
+            r.counted()?
+        } else {
+            if c == '[' {
+                r.class()?
+            } else if c == '\\' {
+                let _ = r.escape()?
+            } else {
+                r.at += 1
+            }
+            r.piece = .Some(start)
+            r.repeated = false
+        }
+    }
+    if !r.groups.is_empty() {
+        let g = r.groups[r.groups.len() - 1]
+        fail bad(g.0, g.1, "unclosed group")
+    }
+}
+
+/// A repetition of a repetition gets a group around the first one.
+priv fn Reader.wrap(mut r: Reader) {
+    if r.repeated && r.piece is .Some(from) {
+        r.edits.push((from, "(?:"))
+        r.edits.push((r.at, ")"))
+    }
+    r.repeated = true
+}
+
+priv fn Reader.open(mut r: Reader) fails { Mistake } {
+    let start = r.at
+    r.at += 1
+    r.skip()
+    for x in ["?=", "?!", "?<=", "?<!"] {
+        if r.takes(x) { fail bad(start, r.at, "look-around, including look-ahead and look-behind, is not supported") }
+    }
+    let inner = r.at
+    if r.takes("?P<") || r.takes("?<") {
+        r.name()?
+    } else if r.takes("?") {
+        if r.end() { fail bad(start, start + 1, "unclosed group") }
+        let (any, loose) = r.flags()?
+        let close = r.is(')')
+        r.at += 1
+        if close {
+            if !any { fail bad(inner, inner, "repetition operator missing expression") }
+            r.loose = loose
+            r.piece = .None
+            return
+        }
+        r.groups.push((start, start + 1, r.loose, .None))
+        r.loose = loose
+        r.piece = .None
+        return
+    }
+    r.groups.push((start, start + 1, r.loose, .None))
+    r.piece = .None
+}
+
+priv fn Reader.name(mut r: Reader) fails { Mistake } {
+    if r.end() { fail r.here("unclosed capture group name") }
+    let start = r.at
+    let name = ""
+    while !r.end() && !r.is('>') {
+        let c = r.now()
+        let fits = c == '_' || is_letter(c) || (r.at > start && (is_digit(c) || c == '.' || c == '[' || c == ']'))
+        if !fits { fail r.here("invalid capture group character") }
+        name.push_char(std.text.Char(c))
+        r.at += 1
+    }
+    let end = r.at
+    if r.end() { fail r.here("unclosed capture group name") }
+    r.at += 1
+    if name.is_empty() { fail bad(start, start, "empty capture group name") }
+    for n in r.names {
+        if n.0 == name { fail Mistake { from: start, to: end, why: "duplicate capture group name", also: .Some((n.1, n.2)) } }
+    }
+    r.names.push((name, start, end))
+}
+
+/// The flags of a group: whether there are any, and whether spaces are skipped from here.
+priv fn Reader.flags(mut r: Reader) -> (bool, bool) fails { Mistake } {
+    let seen: Vec<(u32, u64)> = []
+    let loose = r.loose
+    let minus: Option<u64> = .None
+    let off = false
+    while !r.is(':') && !r.is(')') {
+        let c = r.now()
+        if c != '-' && !slayer.ascii.has(std.bytes.of_str("imsUuRx"), c.to_u8()) { fail r.here("unrecognized flag") }
+        for s in seen {
+            if s.0 == c {
+                let why = if c == '-' { "flag negation operator repeated" } else { "duplicate flag" }
+                fail Mistake { from: r.at, to: r.at + 1, why, also: .Some((s.1, s.1 + 1)) }
+            }
+        }
+        seen.push((c, r.at))
+        minus = if c == '-' { .Some(r.at) } else { .None }
+        if c == '-' { off = true }
+        if c == 'x' { loose = !off }
+        if !r.bump() { fail r.here("expected flag but got end of regex") }
+    }
+    if minus is .Some(m) { fail bad(m, m + 1, "dangling flag negation operator") }
+    (!seen.is_empty(), loose)
+}
+
+/// A whole number, or the mistake to give if a number was needed.
+priv fn Reader.number(mut r: Reader) -> Result<u64, Mistake> {
+    while !r.end() && is_space(r.now()) { r.at += 1 }
+    let start = r.at
+    let n: u64 = 0
+    while !r.end() && is_digit(r.now()) {
+        if n < 0xFFFFFFFF { n = n * 10 + digit(r.now()) }
+        let _ = r.step()
+    }
+    let end = r.at
+    while !r.end() && is_space(r.now()) { let _ = r.step() }
+    if start == end { return .Err(bad(start, end, "repetition quantifier expects a valid decimal")) }
+    if n > 0xFFFFFFFF { return .Err(bad(start, end, "decimal literal invalid")) }
+    .Ok(n)
+}
+
+priv fn need(n: Result<u64, Mistake>) -> u64 fails { Mistake } {
+    match n {
+        .Ok(x) => x,
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn Reader.counted(mut r: Reader) fails { Mistake } {
+    let start = r.at
+    let open = "unclosed counted repetition"
+    if !r.step() { fail bad(start, r.at, open) }
+    let low = r.number()
+    if r.end() { fail bad(start, r.at, open) }
+    let fits = true
+    if r.is(',') {
+        if !r.step() { fail bad(start, r.at, open) }
+        let from = need(low)?
+        if !r.is('}') { fits = need(r.number())? >= from }
+    } else {
+        let _ = need(low)?
+    }
+    if !r.is('}') { fail bad(start, r.at, open) }
+    r.at += 1
+    if r.is('?') { r.at += 1 }
+    if !fits { fail bad(start, r.at, "invalid repetition count range, the start must be <= the end") }
+}
+
+/// What an escape stands for: a character, or something bigger.
+@derive(Copy)
+enum Piece { One(u32), Set, Edge }
+
+priv fn Reader.escape(mut r: Reader) -> Piece fails { Mistake } {
+    let start = r.at
+    if !r.bump() { fail bad(start, r.at, EARLY) }
+    let c = r.now()
+    if is_digit(c) { fail bad(start, r.at + 1, "backreferences are not supported") }
+    if c == 'x' || c == 'u' || c == 'U' { return .One(r.hex(c)?) }
+    if c == 'p' || c == 'P' {
+        r.property()?
+        return .Set
+    }
+    r.at += 1
+    match std.text.Char(c) {
+        'd' | 's' | 'w' | 'D' | 'S' | 'W' => .Set,
+        'a' => .One(7),
+        'f' => .One(12),
+        't' => .One(9),
+        'n' => .One(10),
+        'r' => .One(13),
+        'v' => .One(11),
+        'A' | 'z' | 'B' | '<' | '>' => .Edge,
+        'b' => {
+            if r.is('{') { r.edge(start)? }
+            .Edge
+        }
+        _ => {
+            if is_letter(c) { fail bad(start, r.at, "unrecognized escape sequence") }
+            .One(c)
+        }
+    }
+}
+
+/// `\b{start}` and the like. Anything else after `\b{` is a repetition.
+priv fn Reader.edge(mut r: Reader, start: u64) fails { Mistake } {
+    let open = r.at
+    if !r.step() {
+        fail bad(start, r.at, "found either the beginning of a special word boundary or a bounded repetition on a \\b with an opening brace, but no closing brace")
+    }
+    let from = r.at
+    let word = ""
+    while !r.end() && (r.is('-') || (is_letter(r.now()) && r.now() < 128)) {
+        word.push_char(std.text.Char(r.now()))
+        let _ = r.step()
+    }
+    if word.is_empty() {
+        r.at = open
+        return
+    }
+    if !r.is('}') { fail bad(open, r.at, "special word boundary assertion is either unclosed or contains an invalid character") }
+    if word != "start" && word != "end" && word != "start-half" && word != "end-half" {
+        fail bad(from, r.at, "unrecognized special word boundary assertion, valid choices are: start, end, start-half or end-half")
+    }
+    r.at += 1
+}
+
+priv fn Reader.hex(mut r: Reader, kind: u32) -> u32 fails { Mistake } {
+    if !r.step() { fail r.here(EARLY) }
+    let n: u64 = 0
+    let from = r.at
+    let end = r.at
+    if r.is('{') {
+        from += 1
+        while r.step() && !r.is('}') {
+            if !is_hex(r.now()) { fail r.here("invalid hexadecimal digit") }
+            n = slayer.ascii.min(n * 16 + digit(r.now()), 0xFFFFFFFF)
+        }
+        if r.end() { fail bad(from - 1, r.at, EARLY) }
+        end = r.at
+        r.at += 1
+        if end == from { fail bad(from - 1, r.at, "hexadecimal literal empty") }
+    } else {
+        let count: u64 = if kind == 'x' { 2 } else if kind == 'u' { 4 } else { 8 }
+        for i in 0..count {
+            if i > 0 && !r.step() { fail r.here(EARLY) }
+            if !is_hex(r.now()) { fail r.here("invalid hexadecimal digit") }
+            n = n * 16 + digit(r.now())
+        }
+        let _ = r.step()
+        end = r.at
+    }
+    if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { fail bad(from, end, "hexadecimal literal is not a Unicode scalar value") }
+    n.to_u32()
+}
+
+priv fn Reader.property(mut r: Reader) fails { Mistake } {
+    if !r.step() { fail r.here(EARLY) }
+    if r.is('{') {
+        while r.step() && !r.is('}') {}
+        if r.end() { fail r.here(EARLY) }
+        r.at += 1
+        return
+    }
+    if r.is('\\') { fail r.here("invalid Unicode character class") }
+    let _ = r.step()
+}
+
+/// `[…]`, with the classes inside it.
+priv fn Reader.class(mut r: Reader) fails { Mistake } {
+    let open: Vec<(u64, u64)> = []
+    let shut = "unclosed character class"
+    while true {
+        r.skip()
+        if r.end() { fail bad(open[open.len() - 1].0, open[open.len() - 1].1, shut) }
+        if r.is('[') {
+            if !open.is_empty() && r.ascii_class() { continue }
+            let start = r.at
+            if !r.step() { fail bad(start, r.at, shut) }
+            if r.is('^') && !r.step() { fail bad(start, r.at, shut) }
+            let any = false
+            while r.is('-') {
+                any = true
+                if !r.step() { fail bad(start, start, shut) }
+            }
+            if !any && r.is(']') && !r.step() { fail bad(start, r.at, shut) }
+            open.push((start, r.at))
+            continue
+        }
+        if r.is(']') {
+            r.at += 1
+            let _ = open.pop() ?? (0, 0)
+            if open.is_empty() { return }
+            continue
+        }
+        if r.sees("&&") || r.sees("--") || r.sees("~~") {
+            r.at += 2
+            continue
+        }
+        let from = r.at
+        let one = r.member()?
+        let mid = r.at
+        r.skip()
+        if r.end() { fail bad(open[open.len() - 1].0, open[open.len() - 1].1, shut) }
+        if !r.is('-') || r.next() == ']' || r.next() == '-' {
+            if one is .Edge { fail bad(from, mid, "invalid escape sequence found in character class") }
+            continue
+        }
+        if !r.step() { fail bad(open[open.len() - 1].0, open[open.len() - 1].1, shut) }
+        let second = r.at
+        let two = r.member()?
+        let why = "invalid range boundary, must be a literal"
+        let .One(a) = one else { fail bad(from, mid, why) }
+        let .One(b) = two else { fail bad(second, r.at, why) }
+        if a > b { fail bad(from, r.at, "invalid character class range, the start must be <= the end") }
+    }
+}
+
+priv fn Reader.member(mut r: Reader) -> Piece fails { Mistake } {
+    if r.is('\\') { return r.escape()? }
+    r.at += 1
+    .One(r.p[r.at - 1])
+}
+
+/// Steps over `[:alpha:]`. One with a name nobody knows is an ordinary class, so its first colon gets escaped.
+priv fn Reader.ascii_class(mut r: Reader) -> bool {
+    if !r.sees("[:") { return false }
+    let i = r.at + 2
+    if i < r.p.len() && r.p[i] == '^' { i += 1 }
+    let name = ""
+    while i < r.p.len() && r.p[i] != ':' {
+        name.push_char(std.text.Char(r.p[i]))
+        i += 1
+    }
+    if i + 1 >= r.p.len() || r.p[i + 1] != ']' { return false }
+    for k in ["alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word", "xdigit"] {
+        if k == name {
+            r.at = i + 2
+            return true
+        }
+    }
+    r.edits.push((r.at + 1, "\\"))
+    false
+}
+
+priv fn reader(pattern: str) -> Reader {
+    let p: Vec<u32> = []
+    for c in pattern.chars() { p.push(c + 0) }
+    Reader { p }
+}
+
+/// The same pattern in a form that the matcher here reads as well.
+pub fn plain(pattern: str) -> str {
+    let r = reader(pattern)
+    let fine = try {
+        r.all()?
+        true
+    } catch { Mistake { .. } => false }
+    if !fine || r.edits.is_empty() { return pattern.clone() }
+    let out = ""
+    for i in 0..r.p.len() + 1 {
+        for e in r.edits {
+            if e.0 == i { out.push(e.1) }
+        }
+        if i < r.p.len() { out.push_char(std.text.Char(r.p[i])) }
+    }
+    out
+}
+
+/// The biggest number in a part of a pattern.
+priv fn most(p: Vec<u32>, from: u64, to: u64) -> u64 {
+    let (n, best): (u64, u64) = (0, 0)
+    for i in from..slayer.ascii.min(to, p.len()) {
+        n = if is_digit(p[i]) { slayer.ascii.min(n * 10 + digit(p[i]), 1 << 40) } else { 0 }
+        best = slayer.ascii.max(best, n)
+    }
+    best
+}
+
+/// `why` is what the matcher had against it, for when the pattern itself is fine.
+pub fn explain(pattern: str, from: u64, to: u64, why: str) -> str {
+    let r = reader(pattern)
+    let m = try {
+        r.all()?
+        if why.contains("unrolled") && most(r.p, from, to) < 100000 { return "it repeats something more than 4096 times, and that's the most it can do" }
+        if why.contains("unrolled") || why.contains("budget") { return "Compiled regex exceeds size limit of 10485760 bytes." }
+        let known = if why.contains("no Unicode property") { "Unicode property not found" } else { why.clone() }
+        bad(from, to, known)
+    } catch { Mistake { from: a, to: b, why: w, also } => Mistake { from: a, to: b, why: w.clone(), also } }
+    let marks = ""
+    let places: Vec<(u64, u64)> = [(m.from, m.to)]
+    if m.also is .Some(first) { places = [first, (m.from, m.to)] }
+    let at: u64 = 0
+    for x in places {
+        marks.push(std.text.repeat(" ", slayer.ascii.less(x.0, at)))
+        marks.push(std.text.repeat("^", slayer.ascii.max(slayer.ascii.less(x.1, x.0), 1)))
+        at = slayer.ascii.max(x.1, x.0 + 1)
+    }
+    "regex parse error:\n    $pattern\n    $marks\nerror: ${m.why}"
+}

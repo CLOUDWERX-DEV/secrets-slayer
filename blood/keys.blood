@@ -1,0 +1,236 @@
+/// Reads keys, clicks and pasted text out of what a terminal sends.
+namespace slayer.keys
+
+@derive(Copy, Eq)
+pub enum Code { Char(u32), Enter, Esc, Tab, BackTab, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, F(u32), Other }
+
+@derive(Copy)
+pub struct Key { pub code: Code, pub ctrl: bool = false, pub alt: bool = false }
+
+@derive(Copy, Eq)
+pub enum Mouse { Left, Right, ScrollUp, ScrollDown, Other }
+
+pub enum Event {
+    Key(Key)
+    Paste(str)
+    Mouse { what: Mouse, x: i64, y: i64 }
+    Focus(bool)
+    /// Understood, but nothing to do.
+    Nothing
+}
+
+enum Step { More, Bad, Got(Event) }
+
+/// Keeps the start of something that hasn't come in whole yet.
+pub struct Decoder { priv held: Vec<u8> = [] }
+
+pub fn Decoder.new() -> Decoder { Decoder {} }
+
+/// Takes in what was read. `more` says that there's more waiting.
+pub fn Decoder.feed(mut d: Decoder, bytes: [u8], more: bool) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for i in 0..bytes.len() {
+        d.held.push(bytes[i])
+        match parse(d.held, more || i + 1 < bytes.len()) {
+            .More => {}
+            .Bad => d.held.clear(),
+            .Got(e) => {
+                out.push(e.clone())
+                d.held.clear()
+            }
+        }
+    }
+    out
+}
+
+priv fn press(code: Code) -> Step { .Got(.Key(Key { code })) }
+
+priv fn control(c: u32) -> Step { .Got(.Key(Key { code: .Char(c), ctrl: true })) }
+
+priv fn arrow(b: u8) -> Option<Code> {
+    match std.text.Char(b.to_u32()) {
+        'A' => .Some(.Up),
+        'B' => .Some(.Down),
+        'C' => .Some(.Right),
+        'D' => .Some(.Left),
+        'H' => .Some(.Home),
+        'F' => .Some(.End),
+        'P' => .Some(.F(1)),
+        'Q' => .Some(.F(2)),
+        'R' => .Some(.F(3)),
+        'S' => .Some(.F(4)),
+        _ => .None,
+    }
+}
+
+priv fn parse(b: [u8], more: bool) -> Step {
+    let c = b[0].to_u32()
+    if c == 27 { return escape(b, more) }
+    if c == 13 { return press(.Enter) }
+    if c == 9 { return press(.Tab) }
+    if c == 127 { return press(.Backspace) }
+    if c == 0 { return control(32) }
+    if c < 27 { return control(c - 1 + 'a') }
+    if c < 32 { return control(c - 28 + '4') }
+    letter(b)
+}
+
+priv fn letter(b: [u8]) -> Step {
+    let need: u64 = if b[0] < 0x80 { 1 } else if b[0] >= 0xC0 && b[0] < 0xE0 { 2 } else if b[0] >= 0xE0 && b[0] < 0xF0 { 3 }
+        else if b[0] >= 0xF0 && b[0] < 0xF8 { 4 } else { return .Bad }
+    for i in 1..b.len() {
+        if b[i] & 0xC0 != 0x80 { return .Bad }
+    }
+    if b.len() < need { return .More }
+    let s = try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => return .Bad }
+    for ch in s.chars() { return press(.Char(ch + 0)) }
+    .Bad
+}
+
+priv fn escape(b: [u8], more: bool) -> Step {
+    if b.len() == 1 { return if more { Step.More } else { press(.Esc) } }
+    if b[1] == 'O' {
+        if b.len() == 2 { return .More }
+        return if arrow(b[2]) is .Some(code) { press(code) } else { .Bad }
+    }
+    if b[1] == '[' { return sequence(b) }
+    if b[1] == 27 { return press(.Esc) }
+    // Alt with a key.
+    match parse(b[1..], more) {
+        .Got(e) => {
+            if e is .Key(k) { return .Got(.Key(Key { code: k.code, ctrl: k.ctrl, alt: true })) }
+            .Got(e.clone())
+        }
+        .More => .More,
+        .Bad => .Bad,
+    }
+}
+
+priv fn sequence(b: [u8]) -> Step {
+    if b.len() == 2 { return .More }
+    let c = b[2]
+    let last = b[b.len() - 1]
+    if c == '[' {
+        if b.len() == 3 { return .More }
+        return if last >= 'A' && last <= 'E' { press(.F((last - 'A').to_u32() + 1)) } else { .Bad }
+    }
+    if c == 'Z' { return press(.BackTab) }
+    if c == 'M' {
+        if b.len() < 6 { return .More }
+        if b[3] < 32 || b[4] < 33 || b[5] < 33 { return .Bad }
+        return mouse((b[3] - 32).to_u64(), (b[4] - 33).to_i64(), (b[5] - 33).to_i64(), false)
+    }
+    if c == '<' {
+        if last != 'm' && last != 'M' { return .More }
+        let n = numbers(b[3..b.len() - 1])
+        if n.len() < 3 { return .Bad }
+        return mouse(n[0], n[1].to_i64() - 1, n[2].to_i64() - 1, last == 'm')
+    }
+    if c == 'I' { return .Got(.Focus(true)) }
+    if c == 'O' { return .Got(.Focus(false)) }
+    if c == ';' { return with_modifiers(b) }
+    if c == '?' { return if last == 'u' || last == 'c' { .Got(.Nothing) } else { .More } }
+    if !slayer.ascii.is_digit(c) {
+        if c == 'R' { return .Bad }
+        return if arrow(c) is .Some(code) { press(code) } else { .Bad }
+    }
+    if b.len() == 3 || last < 64 || last > 126 { return .More }
+    let paste = std.bytes.of_str("\u{1b}[200~")
+    if slayer.ascii.starts_with(b, paste) {
+        if !slayer.ascii.ends_with(b, std.bytes.of_str("\u{1b}[201~")) { return .More }
+        return .Got(.Paste(std.text.from_utf8_lossy(b[6..b.len() - 6])))
+    }
+    if last == 'M' {
+        let n = numbers(b[2..b.len() - 1])
+        if n.len() < 3 || n[0] < 32 { return .Bad }
+        return mouse(n[0] - 32, n[1].to_i64() - 1, n[2].to_i64() - 1, false)
+    }
+    if last == '~' { return special(b) }
+    if last == 'u' { return numbered(b) }
+    if last == 'R' { return .Got(.Nothing) }
+    with_modifiers(b)
+}
+
+/// The numbers between semicolons, up to the first thing that isn't one. What's after a colon doesn't count.
+priv fn numbers(b: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in std.text.from_utf8_lossy(b).split(";") {
+        let n: u64 = 0
+        let any = false
+        for d in std.bytes.of_str(part) {
+            if d == ':' { break }
+            if !slayer.ascii.is_digit(d) || n > 0xFFFFFFFF { return out }
+            n = n * 10 + (d - '0').to_u64()
+            any = true
+        }
+        if !any { return out }
+        out.push(n)
+    }
+    out
+}
+
+/// Whether a key is being let go of, which nobody here cares about.
+priv fn is_release(b: [u8]) -> bool {
+    let parts = std.text.from_utf8_lossy(b).split(";")
+    parts.len() > 1 && parts[1].contains(":3")
+}
+
+priv fn modified(code: Code, mask: u64) -> Step {
+    let m = slayer.ascii.less(mask, 1)
+    .Got(.Key(Key { code, alt: m & 2 != 0, ctrl: m & 4 != 0 }))
+}
+
+priv fn with_modifiers(b: [u8]) -> Step {
+    let last = b[b.len() - 1]
+    let n = numbers(b[2..b.len() - 1])
+    let before = b[b.len() - 2]
+    let mask: u64 = if n.len() > 1 { n[1] } else if slayer.ascii.is_digit(before) { (before - '0').to_u64() } else { return .Bad }
+    if is_release(b[2..b.len() - 1]) { return .Got(.Nothing) }
+    if arrow(last) is .Some(code) { modified(code, mask) } else { .Bad }
+}
+
+priv fn special(b: [u8]) -> Step {
+    let n = numbers(b[2..b.len() - 1])
+    if n.is_empty() { return .Bad }
+    if is_release(b[2..b.len() - 1]) { return .Got(.Nothing) }
+    let v = n[0]
+    let code: Code = if v == 1 || v == 7 { .Home } else if v == 4 || v == 8 { .End } else if v == 5 { .PageUp } else if v == 6 { .PageDown }
+        else if v == 11 { .F(1) } else if v == 2 || v == 3 || (v > 11 && v < 35) { .Other } else { return .Bad }
+    modified(code, if n.len() > 1 { n[1] } else { 1 })
+}
+
+/// Keys that newer terminals send by number.
+priv fn numbered(b: [u8]) -> Step {
+    let n = numbers(b[2..b.len() - 1])
+    if n.is_empty() { return .Bad }
+    if is_release(b[2..b.len() - 1]) { return .Got(.Nothing) }
+    let mask: u64 = if n.len() > 1 { n[1] } else { 1 }
+    let shift = slayer.ascii.less(mask, 1) & 1 != 0
+    let c = n[0]
+    if c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { return .Bad }
+    let pad = "0123456789./*-+\r=,"
+    let code: Code = if c == 27 { .Esc } else if c == 13 || c == 57414 { .Enter } else if c == 9 { if shift { .BackTab } else { .Tab } }
+        else if c == 127 { .Backspace } else if c >= 57399 && c <= 57416 { .Char(pad.byte(c - 57399).to_u32()) } else if c == 57417 { .Left }
+        else if c == 57418 { .Right } else if c == 57419 { .Up } else if c == 57420 { .Down } else if c == 57421 { .PageUp }
+        else if c == 57422 { .PageDown } else if c == 57423 { .Home } else if c == 57424 { .End } else if c >= 57358 && c <= 57454 { .Other }
+        else { .Char(c.to_u32()) }
+    if shift {
+        // The letter that Shift makes comes after a colon.
+        let first = std.text.from_utf8_lossy(b[2..b.len() - 1]).split(";")[0].split(":")
+        if first.len() > 1 {
+            let up = numbers(std.bytes.of_str(first[1]))
+            if up.len() == 1 && up[0] <= 0x10FFFF && !(up[0] >= 0xD800 && up[0] < 0xE000) { code = .Char(up[0].to_u32()) }
+        }
+    }
+    modified(code, mask)
+}
+
+priv fn mouse(cb: u64, x: i64, y: i64, up: bool) -> Step {
+    if x < 0 || y < 0 || cb > 255 { return .Bad }
+    let button = cb & 3 | (cb & 192) >> 4
+    let drag = cb & 32 != 0
+    if button > 7 || (drag && button > 5) { return .Bad }
+    let what: Mouse = if drag || (up && button < 3) { .Other } else if button == 0 { .Left } else if button == 2 { .Right }
+        else if button == 4 { .ScrollUp } else if button == 5 { .ScrollDown } else { .Other }
+    .Got(.Mouse { what, x, y })
+}

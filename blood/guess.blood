@@ -1,0 +1,243 @@
+/// Secrets without a shape of their own, found by the words around them: `password = "…"`, `--password …`, and the
+/// way people really hand them over in a chat: "the pass is …".
+namespace slayer.guess
+
+pub const KEYWORDS: [str; 22] = [
+    "password", "passwd", "passphrase", "passcode", "pwd", "secret", "api_key", "apikey", "api-key",
+    "api key", "access_key", "accesskey", "private_key", "_token", "-token", "token", "credential", "pass",
+    " pw ", " pin ", "sshpass", "curl ",
+]
+
+priv const ASSIGN: str = r#"(?i)([a-z0-9_.-]{0,40}?(?:password|passwd|passphrase|passcode|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential|(?:db|root|admin|user|smtp|sudo|redis|mysql|pg|vault)[_-]?pass)[a-z0-9_-]{0,24})(\\*["'`])?\s{0,3}(?::=|=>|[:=])\s{0,3}(\\*["'`])?"#
+
+priv const FLAG: str = r#"(?i)(?:--(?:password|passwd|pass|token|secret|api-key|access-token|client-secret)[= ]|\bsshpass\s+-p\s*|\s-u\s+\\*["']?[a-z0-9_.@-]{1,64}:)(\\*["'])?"#
+
+priv const SPEECH: str = r#"(?i)\b(pass(?:word|phrase|code|wd)?|pwd|pw|pin(?:\s?code)?|secret(?:\s+key)?|token|api\s?key|credentials?)(?:\s+(?:for|to|on|of)\s+[a-z0-9 ._-]{1,30}?)?\s*(?:\s(?:is|was|are|=)|:|->)\s+(?:now\s+|still\s+)?(\\*["'`])?"#
+
+/// Endings of names that hold something about a secret instead of the secret.
+priv const ABOUT: [str; 32] = [
+    "count", "hash", "digest", "path", "file", "name", "url", "uri", "id", "type", "length", "len", "hint",
+    "label", "field", "env", "var", "limit", "usage", "budget", "prompt", "policy", "strength", "expires",
+    "expiry", "at", "ttl", "manager", "required", "enabled", "mode", "store",
+]
+
+priv const NOT_SECRET: [str; 11] = [
+    "public", "tokeniz", "element", "page_token", "next_token", "cancellation", "special_token", "eos_token",
+    "bos_token", "pad_token", "per_token",
+]
+
+priv const HEADS: [str; 6] = ["_", "credential", "secret", "-", "token", "password"]
+
+/// The patterns, compiled once.
+pub struct Guesser {
+    priv assign: regex.Pike
+    priv flag: regex.Pike
+    priv speech: regex.Pike
+}
+
+/// Room for the matcher to work in. One per thread.
+pub struct Desk {
+    priv assign: regex.PikeWork
+    priv flag: regex.PikeWork
+    priv speech: regex.PikeWork
+}
+
+pub fn Guesser.new() -> Guesser fails { regex.Refused } {
+    Guesser { assign: regex.pike_unicode(ASSIGN)?, flag: regex.pike_unicode(FLAG)?, speech: regex.pike_unicode(SPEECH)? }
+}
+
+pub fn Guesser.desk(g: Guesser) -> Desk { Desk { assign: g.assign.work(), flag: g.flag.work(), speech: g.speech.work() } }
+
+pub fn Guesser.spare(g: Guesser) -> regex.PikeWork { g.flag.work() }
+
+/// `max_tokens`, `password_hash`, `token_count`.
+priv fn about_a_secret(low: [u8]) -> bool {
+    let (a, b) = (0u64, low.len())
+    while a < b && (low[a] == '_' || low[a] == '-' || low[a] == '.') { a += 1 }
+    while b > a && (low[b - 1] == '_' || low[b - 1] == '-' || low[b - 1] == '.') { b -= 1 }
+    let n = low[a..b]
+    if slayer.ascii.ends_with(n, "tokens") { return true }
+    for e in ABOUT {
+        if !slayer.ascii.ends_with(n, e) { continue }
+        for h in HEADS {
+            if slayer.ascii.ends_with(n[..n.len() - e.len()], h) { return true }
+        }
+    }
+    for x in NOT_SECRET {
+        if slayer.ascii.contains(n, x) { return true }
+    }
+    false
+}
+
+/// The end of a quoted value: up to the same quote, minus the backslashes that belong to it.
+priv fn quoted_end(buf: [u8], from: u64, quote: [u8]) -> Option<u64> {
+    if quote.is_empty() { return .None }
+    let q = quote[quote.len() - 1]
+    let depth = quote.len() - 1
+    let stop = slayer.ascii.min(buf.len(), from + 400)
+    let i = from
+    while i < stop {
+        if buf[i] == '\n' { return .None }
+        if buf[i] == q {
+            let slashes: u64 = 0
+            while i - slashes > from && buf[i - slashes - 1] == '\\' { slashes += 1 }
+            if slashes <= depth { return .Some(i - slashes) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn bare_end(buf: [u8], from: u64) -> u64 {
+    let stop = slayer.ascii.min(buf.len(), from + 400)
+    let i = from
+    while i < stop && !slayer.ascii.is_space(buf[i]) && !slayer.ascii.has("\"'`\\,;<>(){}[]|", buf[i]) { i += 1 }
+    while i > from && slayer.ascii.has(".:!?", buf[i - 1]) && !slayer.judge.Mix.of(buf[from..i - 1]).symbol { i -= 1 }
+    i
+}
+
+priv fn grade(v: [u8], quoted: bool, passwordish: bool) -> Option<slayer.rules.Confidence> {
+    if v.len() < 6 || slayer.judge.is_stand_in(v) || slayer.judge.is_code(v) { return .None }
+    let m = slayer.judge.Mix.of(v)
+    if slayer.ascii.has(v, ' ') && !(m.digit && passwordish) { return .None }
+    if passwordish && slayer.judge.is_distinct(v) { return .Some(.Likely) }
+    if v.len() >= 16 && m.digit && m.letter() && slayer.judge.entropy(v) >= 3.2 { return .Some(.Likely) }
+    if m.digit || (quoted && passwordish) { .Some(.Maybe) } else { .None }
+}
+
+/// `name = value`, in any config, shell or JSON spelling.
+priv fn assigned(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
+    let all_found = regex.captures_all_bytes(g.assign, mut d.assign, buf[lo..hi])
+    for c in all_found.view_of() {
+        let .Some(all) = c.get(0) else { continue }
+        let .Some(name) = c.get(1) else { continue }
+        let low = slayer.ascii.lower(buf[lo + name.lo..lo + name.hi])
+        if about_a_secret(low) { continue }
+        let start = lo + all.hi
+        let quoted = false
+        let end = start
+        if c.get(3) is .Some(q) {
+            let .Some(e) = quoted_end(buf, start, buf[lo + q.lo..lo + q.hi]) else { continue }
+            quoted = true
+            end = e
+        } else {
+            end = bare_end(buf, start)
+        }
+        // A bare name with a call or an index after it is code.
+        if !quoted && end < buf.len() && (buf[end] == '(' || buf[end] == '[') { continue }
+        let passwordish = slayer.ascii.contains(low, "pass") || slayer.ascii.contains(low, "pwd")
+        if grade(buf[start..end], quoted, passwordish) is .Some(confidence) {
+            hits.push(slayer.rules.Hit { start, end, rule, confidence })
+        }
+    }
+}
+
+priv fn flagged(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
+    let all_found = regex.captures_all_bytes(g.flag, mut d.flag, buf[lo..hi])
+    for c in all_found.view_of() {
+        let .Some(all) = c.get(0) else { continue }
+        let start = lo + all.hi
+        let quoted = false
+        let end: Option<u64> = .None
+        if c.get(1) is .Some(q) {
+            quoted = true
+            end = quoted_end(buf, start, buf[lo + q.lo..lo + q.hi])
+        }
+        let stop = end ?? bare_end(buf, start)
+        if grade(buf[start..stop], quoted, true) is .Some(confidence) {
+            hits.push(slayer.rules.Hit { start, end: stop, rule, confidence })
+        }
+    }
+}
+
+/// "the router pass is Lamp42 & moth71, so…": takes words for as long as they look like a password, not like speech.
+priv fn spoken(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
+    let all_found = regex.captures_all_bytes(g.speech, mut d.speech, buf[lo..hi])
+    for c in all_found.view_of() {
+        let .Some(all) = c.get(0) else { continue }
+        let .Some(word) = c.get(1) else { continue }
+        let start = lo + all.hi
+        let quoted = false
+        let end = start
+        if c.get(2) is .Some(q) {
+            let .Some(e) = quoted_end(buf, start, buf[lo + q.lo..lo + q.hi]) else { continue }
+            quoted = true
+            end = e
+        } else {
+            end = phrase_end(buf, start)
+        }
+        let v = buf[start..end]
+        let said = slayer.ascii.lower(buf[lo + word.lo..lo + word.hi])
+        if slayer.ascii.starts_with(said, "pin") && v.len() >= 4 && v.len() <= 8 && all_digits(v) {
+            hits.push(slayer.rules.Hit { start, end, rule, confidence: .Maybe })
+        } else if grade(v, quoted, slayer.ascii.starts_with(said, "p")) is .Some(confidence) {
+            hits.push(slayer.rules.Hit { start, end, rule, confidence })
+        }
+    }
+}
+
+priv fn all_digits(v: [u8]) -> bool {
+    for b in v {
+        if !slayer.ascii.is_digit(b) { return false }
+    }
+    true
+}
+
+/// Nothing but symbols, like the `&` in "Lamp42 & moth71".
+priv fn is_bare(w: [u8]) -> bool {
+    for b in w {
+        if slayer.ascii.is_alnum(b) { return false }
+    }
+    !w.is_empty()
+}
+
+priv fn is_plain_word(w: [u8]) -> bool {
+    for b in w {
+        if !(slayer.ascii.is_alpha(b) || b == '\'') { return false }
+    }
+    true
+}
+
+priv fn phrase_end(buf: [u8], start: u64) -> u64 {
+    let end = start
+    let at = start
+    let (before_lo, before_hi) = (start, start)
+    for _ in 0u64..5 {
+        let word_end = at
+        while word_end < buf.len() && word_end < at + 200 && !slayer.ascii.is_space(buf[word_end])
+            && !slayer.ascii.has("\"\\`<>", buf[word_end]) { word_end += 1 }
+        let stop = word_end
+        let last = false
+        while stop > at && slayer.ascii.has(",.;)", buf[stop - 1]) {
+            stop -= 1
+            last = true
+        }
+        let word = buf[at..stop]
+        let m = slayer.judge.Mix.of(word)
+        if word.is_empty() || !(m.digit || m.symbol) || is_plain_word(word) { break }
+        // "Lamp42 & moth71" is one password, "abc123 v2" isn't: words only join up around a bare symbol.
+        if end > start && !is_bare(word) && !is_bare(buf[before_lo..before_hi]) { break }
+        end = stop
+        // One symbol at the end is more likely "and" than part of it.
+        let goes_on = !last && word_end + 1 < buf.len() && buf[word_end] == ' ' && !slayer.ascii.is_space(buf[word_end + 1])
+        let digit_next = false
+        let i = word_end + 1
+        while i < buf.len() && i < word_end + 201 && !slayer.ascii.is_space(buf[i]) {
+            if slayer.ascii.is_digit(buf[i]) { digit_next = true }
+            i += 1
+        }
+        if before_hi > start && word.len() == 1 && is_bare(word) && !(goes_on && digit_next) { return before_hi }
+        before_lo = at
+        before_hi = end
+        if last || word_end >= buf.len() || buf[word_end] != ' ' { break }
+        at = word_end + 1
+    }
+    end
+}
+
+/// Tries every guess on the text around a keyword. `rule` is the number of the assigned rule, and the spoken one is next.
+pub fn Guesser.around(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
+    assigned(g, mut d, buf, lo, hi, rule, mut hits)
+    flagged(g, mut d, buf, lo, hi, rule, mut hits)
+    spoken(g, mut d, buf, lo, hi, rule + 1, mut hits)
+}

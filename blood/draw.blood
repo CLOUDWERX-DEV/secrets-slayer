@@ -1,0 +1,229 @@
+/// Paints the screen, and remembers what's where so clicks land.
+namespace slayer.draw
+
+pub struct Hits {
+    priv spots: Vec<(slayer.screen.Rect, slayer.state.Act)> = []
+    priv panes: Vec<(slayer.screen.Rect, slayer.state.Pane)> = []
+    pub pointer: Option<(i64, i64)> = .None
+}
+
+pub fn Hits.new() -> Hits { Hits {} }
+
+pub fn Hits.at(h: Hits, x: i64, y: i64) -> Option<slayer.state.Act> {
+    for i in 0..h.spots.len() {
+        let s = h.spots[h.spots.len() - 1 - i]
+        if s.0.has(x, y) { return .Some(s.1) }
+    }
+    .None
+}
+
+pub fn Hits.pane(h: Hits, x: i64, y: i64) -> Option<slayer.state.Pane> {
+    for p in h.panes {
+        if p.0.has(x, y) { return .Some(p.1) }
+    }
+    .None
+}
+
+/// What the parts draw with.
+pub struct Pen { pub buf: slayer.screen.Buf, pub hits: Hits }
+
+/// Shortens text to fit, from the front or the back.
+pub fn fit(s: str, w: i64, keep_end: bool) -> str {
+    if slayer.screen.width(s) <= w { return s.clone() }
+    if w <= 0 { return "" }
+    let chars: Vec<std.text.Char> = []
+    for c in s.chars() { chars.push(c) }
+    let n = chars.len()
+    let kept: u64 = 0
+    let used: i64 = 1
+    while kept < n {
+        used += std.text.char_width(chars[if keep_end { n - 1 - kept } else { kept }]).to_i64()
+        if used > w { break }
+        kept += 1
+    }
+    let out = if keep_end { "…" } else { "" }
+    for i in (if keep_end { n - kept } else { 0u64 })..(if keep_end { n } else { kept }) { out.push_char(chars[i]) }
+    if !keep_end { out.push("…") }
+    out
+}
+
+pub fn Pen.fill(mut p: Pen, r: slayer.screen.Rect, bg: u32) { p.buf.fill(r, bg) }
+
+/// Writes on one line and returns the column after it.
+pub fn Pen.text(mut p: Pen, x: i64, y: i64, right: i64, s: str, style: slayer.screen.Style) -> i64 { p.buf.text(x, y, right, s, style) }
+
+pub fn Pen.put(mut p: Pen, x: i64, y: i64, right: i64, s: str, style: slayer.screen.Style) { let _ = p.buf.text(x, y, right, s, style) }
+
+pub fn Pen.right(mut p: Pen, r: slayer.screen.Rect, y: i64, s: str, style: slayer.screen.Style) {
+    let w = slayer.screen.width(s)
+    if w <= r.w { p.put(r.right() - w, y, r.right(), s, style) }
+}
+
+pub fn Pen.hot(p: Pen, r: slayer.screen.Rect) -> bool { if p.hits.pointer is .Some(at) { r.has(at.0, at.1) } else { false } }
+
+pub fn Pen.hit(mut p: Pen, r: slayer.screen.Rect, a: slayer.state.Act) { p.hits.spots.push((r, a)) }
+
+pub fn Pen.pane(mut p: Pen, r: slayer.screen.Rect, which: slayer.state.Pane) { p.hits.panes.push((r, which)) }
+
+/// A key and what it does. Returns the column after it, or the same one when there was no room.
+pub fn Pen.button(mut p: Pen, x: i64, y: i64, right: i64, key: str, label: str, a: slayer.state.Act, loud: bool) -> i64 {
+    let w = slayer.screen.width(key) + slayer.screen.width(label) + 3
+    if x + w > right { return x }
+    let r = slayer.screen.rect(x, y, w, 1)
+    let hot = p.hot(r)
+    let bg = if loud { if hot { slayer.art.BLOOD } else { slayer.art.GORE } } else if hot { slayer.art.SCAB } else { slayer.art.SLAB }
+    let mods = slayer.screen.BOLD | (if p.buf.colorless() { slayer.screen.REVERSED } else { 0u8 })
+    let fg = if loud { slayer.art.BONE } else { slayer.art.FRESH }
+    let at = p.text(x, y, right, " $key", slayer.screen.on(fg, bg).with(mods))
+    p.put(at, y, right, " $label ", slayer.screen.on(slayer.art.BONE, bg))
+    p.hit(r, a)
+    x + w + 1
+}
+
+/// The bar on top of a panel: solid, then breaking up the way ANSI art does.
+pub fn Pen.title(mut p: Pen, r: slayer.screen.Rect, name: str, note: str, focus: bool) {
+    p.fill(r.line(0), slayer.art.CRYPT)
+    let c = if focus { slayer.art.GORE } else { slayer.art.SCAB }
+    let mods = slayer.screen.BOLD | (if focus && p.buf.colorless() { slayer.screen.REVERSED } else { 0u8 })
+    let fg = if focus { slayer.art.BONE } else { slayer.art.ASH }
+    let x = p.text(r.x, r.y, r.right(), " $name ", slayer.screen.on(fg, c).with(mods))
+    p.put(x, r.y, r.right(), "▓▒░", slayer.screen.on(c, slayer.art.CRYPT))
+    if x + 4 + slayer.screen.width(note) <= r.right() {
+        p.right(r.wide(r.w - 1), r.y, note, slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT))
+    }
+}
+
+/// Shows how far down a list is. `len` rows, `top` the first one shown.
+pub fn Pen.scrollbar(mut p: Pen, r: slayer.screen.Rect, top: i64, len: i64) {
+    let h = r.h
+    if len <= h || h <= 0 { return }
+    let size = slayer.art.high_int(h * h / len, 1)
+    let at = top * (h - size) / slayer.art.high_int(len - h, 1)
+    for y in 0..h {
+        let inside = y >= at && y < at + size
+        let style = slayer.screen.on(if inside { slayer.art.GORE } else { slayer.art.SCAB }, slayer.art.CRYPT)
+        p.put(r.right() - 1, r.y + y, r.right(), if inside { "█" } else { "░" }, style)
+    }
+}
+
+/// A bar of blood, with the text on it.
+pub fn Pen.bar(mut p: Pen, r: slayer.screen.Rect, share: f64, label: str) {
+    let within = if share < 0.0 { 0.0 } else if share > 1.0 { 1.0 } else { share }
+    let full = within * r.w.to_f64()
+    let wide = slayer.art.high_int(r.w, 1).to_f32()
+    for i in 0..r.w {
+        let part = full - i.to_f64()
+        let ch = if part >= 1.0 { "█" } else if part > 0.6 { "▓" } else if part > 0.3 { "▒" } else if part > 0.0 { "░" } else { " " }
+        let c = slayer.art.mix(slayer.art.CLOT, slayer.art.BLOOD, i.to_f32() / wide)
+        p.put(r.x + i, r.y, r.right(), ch, slayer.screen.on(c, slayer.art.SLAB))
+    }
+    let i: i64 = 1
+    for ch in label.chars() {
+        if i >= r.w { break }
+        let under = if i.to_f64() < full { slayer.art.mix(slayer.art.CLOT, slayer.art.BLOOD, i.to_f32() / wide) } else { slayer.art.SLAB }
+        let one = ""
+        one.push_char(ch)
+        p.put(r.x + i, r.y, r.right(), one, slayer.screen.on(slayer.art.BONE, under).bold())
+        i += 1
+    }
+}
+
+/// First row to show so that `at` stays in sight.
+pub fn window(at: i64, len: i64, h: i64) -> i64 {
+    if len <= h { 0 } else { slayer.art.low_int(slayer.art.high_int(at - h / 2, 0), len - h) }
+}
+
+pub fn draw(mut p: Pen, mut s: slayer.state.State) needs { slayer.art.Maths, std.sys.Env } {
+    p.hits.spots.clear()
+    p.hits.panes.clear()
+    let area = p.buf.area()
+    p.fill(area, slayer.art.PIT)
+    if area.w < 44 || area.h < 12 {
+        p.put(1, 1, area.right(), "Too small for a proper killing.", slayer.screen.on(slayer.art.BONE, slayer.art.PIT))
+        p.put(1, 2, area.right(), "Make this window bigger.", slayer.screen.on(slayer.art.ASH, slayer.art.PIT))
+        return
+    }
+    if s.splash.is_some() {
+        slayer.draw.splash.draw(mut p, area, mut s)
+        s.gore.over(mut p.buf, area, false)
+        return
+    }
+    let head: i64 = if area.h >= 28 { 7 } else { 2 }
+    let body = slayer.screen.rect(0, head, area.w, area.h - head - 2)
+    header(mut p, slayer.screen.rect(0, 0, area.w, head), mut s)
+    if area.w >= 84 {
+        slayer.draw.panels.apps(mut p, body.wide(26), s)
+        let rest = slayer.screen.rect(27, body.y, body.w - 27, body.h)
+        if area.w >= 132 {
+            let w = rest.w * 11 / 20
+            slayer.draw.list.draw(mut p, rest.wide(w), mut s)
+            slayer.draw.places.draw(mut p, slayer.screen.rect(rest.x + w + 1, rest.y, rest.w - w - 1, rest.h), mut s)
+        } else {
+            split(mut p, rest, mut s)
+        }
+    } else {
+        let h = slayer.draw.panels.chips(mut p, body, s)
+        split(mut p, slayer.screen.rect(body.x, body.y + h, body.w, body.h - h), mut s)
+    }
+    slayer.draw.panels.status(mut p, slayer.screen.rect(0, area.h - 2, area.w, 1), s)
+    slayer.draw.panels.footer(mut p, slayer.screen.rect(0, area.h - 1, area.w, 1), s)
+    s.gore.dry(mut p.buf)
+    if s.overlay.is_some() { slayer.draw.modals.draw(mut p, area, mut s) }
+    s.gore.over(mut p.buf, area, s.overlay.is_some())
+}
+
+/// The list above, where it hides below.
+priv fn split(mut p: Pen, r: slayer.screen.Rect, mut s: slayer.state.State) needs { slayer.art.Maths } {
+    if r.h < 15 {
+        // No room for both: the one you're in gets it all.
+        if s.pane == slayer.state.Pane.Places {
+            slayer.draw.places.draw(mut p, r, mut s)
+        } else {
+            slayer.draw.list.draw(mut p, r, mut s)
+        }
+        return
+    }
+    let h = r.h * 11 / 20
+    slayer.draw.list.draw(mut p, slayer.screen.rect(r.x, r.y, r.w, h), mut s)
+    slayer.draw.places.draw(mut p, slayer.screen.rect(r.x, r.y + h, r.w, r.h - h), mut s)
+}
+
+/// How the eyes light up while there's work.
+pub fn pulse(s: slayer.state.State) -> f32 needs { slayer.art.Maths } { slayer.art.Maths.sin(s.since(s.started) * 6.0) * 0.5 + 0.5 }
+
+priv fn header(mut p: Pen, r: slayer.screen.Rect, mut s: slayer.state.State) needs { slayer.art.Maths } {
+    s.gore.curtain(mut p.buf, r)
+    let list = s.list()
+    let copies: u64 = 0
+    for i in list { copies += s.places(i).len() }
+    let secrets = slayer.term.plural(list.len(), "secret", "secrets")
+    let found = slayer.term.plural(copies, "copy", "copies")
+    if r.h < 7 {
+        p.put(1, 1, r.right(), " † SECRETS SLAYER † ", slayer.screen.on(slayer.art.FRESH, slayer.art.PIT).bold())
+        p.right(r.wide(r.w - 1), 1, " $secrets · $found ", slayer.screen.on(slayer.art.BONE, slayer.art.PIT))
+        return
+    }
+    let c = slayer.art.Canvas.over(r)
+    slayer.art.sprite(mut c, slayer.sprites.MARK, 2, 0, if s.job.is_some() { pulse(s) } else { 0.8 })
+    slayer.art.small(mut c, "SECRETS", 18, 2, slayer.art.FRESH, slayer.art.GORE)
+    slayer.art.small(mut c, "SLAYER", 18, 8, slayer.art.FRESH, slayer.art.GORE)
+    c.halo(slayer.art.PIT)
+    c.draw(mut p.buf, r)
+    let ns = s.report.took_ns
+    let took = if ns >= 1000000000 { " in ${slayer.term.decimal(ns.to_f64() / 1000000000.0, 1)}s" } else { "" }
+    let b = s.report.bytes
+    let size = if b >= 1000000000 {
+        "${slayer.term.decimal(b.to_f64() / 1000000000.0, 1)} GB"
+    } else if b >= 1000000 {
+        "${slayer.term.decimal(b.to_f64() / 1000000.0, 0)} MB"
+    } else {
+        "${(b + 999) / 1000} KB"
+    }
+    let logs = "${slayer.term.plural(s.report.sources.len(), "log", "logs")}, $size$took"
+    let facts = [(secrets, slayer.art.BONE), (found, slayer.art.FRESH), (logs, slayer.art.ASH)]
+    for i in 0..3u64 {
+        if r.w <= 64 + slayer.screen.width(facts[i].0) { continue }
+        let style = slayer.screen.on(facts[i].1, slayer.art.PIT).bold_if(i < 2)
+        p.right(r.wide(r.w - 2), 2 + i.to_i64(), " ${facts[i].0} ", style)
+    }
+}

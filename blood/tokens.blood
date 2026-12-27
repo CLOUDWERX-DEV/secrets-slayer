@@ -1,0 +1,380 @@
+/// Secrets with a recognisable shape: a fixed prefix, or a format nothing else uses.
+namespace slayer.tokens
+
+pub struct Shape {
+    pub id: str
+    pub name: str
+    pub confidence: slayer.rules.Confidence
+    /// How many of its first characters are public and safe to show.
+    pub prefix: u64
+    /// Text that has to be there before the pattern is tried, split by " | ". Lowercase, matched without case.
+    pub keywords: str
+    /// The first group is the secret, or the whole match when there's no group.
+    pub pattern: str
+    /// Where the person can revoke it.
+    pub revoke: str
+}
+
+pub const SHAPES: [Shape; 59] = [
+    // AI providers
+    Shape {
+        id: "anthropic", name: "Anthropic key", confidence: .Sure, prefix: 7,
+        keywords: "sk-ant-",
+        pattern: r"sk-ant-[a-z0-9]{3,8}-[A-Za-z0-9_-]{24,}",
+        revoke: "https://console.anthropic.com/settings/keys",
+    },
+    Shape {
+        id: "openrouter", name: "OpenRouter key", confidence: .Sure, prefix: 6,
+        keywords: "sk-or-",
+        pattern: r"sk-or-v1-[0-9a-f]{40,}",
+        revoke: "https://openrouter.ai/settings/keys",
+    },
+    Shape {
+        id: "openai", name: "OpenAI key", confidence: .Sure, prefix: 3,
+        keywords: "sk-proj- | sk-svcacct- | sk-admin- | t3blbkfj",
+        pattern: r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{24,}|[A-Za-z0-9]{18,}T3BlbkFJ[A-Za-z0-9]{18,})",
+        revoke: "https://platform.openai.com/api-keys",
+    },
+    Shape {
+        id: "sk-key", name: "sk- API key", confidence: .Likely, prefix: 3,
+        keywords: "sk-",
+        pattern: r"sk-[A-Za-z0-9]{24,}",
+        revoke: "",
+    },
+    Shape {
+        id: "huggingface", name: "Hugging Face token", confidence: .Sure, prefix: 3,
+        keywords: "hf_",
+        pattern: r"hf_[A-Za-z0-9]{30,}",
+        revoke: "https://huggingface.co/settings/tokens",
+    },
+    Shape {
+        id: "groq", name: "Groq key", confidence: .Sure, prefix: 4,
+        keywords: "gsk_",
+        pattern: r"gsk_[A-Za-z0-9]{40,}",
+        revoke: "https://console.groq.com/keys",
+    },
+    Shape {
+        id: "xai", name: "xAI key", confidence: .Sure, prefix: 4,
+        keywords: "xai-",
+        pattern: r"xai-[A-Za-z0-9]{40,}",
+        revoke: "https://console.x.ai",
+    },
+    Shape {
+        id: "perplexity", name: "Perplexity key", confidence: .Sure, prefix: 5,
+        keywords: "pplx-",
+        pattern: r"pplx-[A-Za-z0-9]{40,}",
+        revoke: "https://www.perplexity.ai/settings/api",
+    },
+    Shape {
+        id: "replicate", name: "Replicate token", confidence: .Sure, prefix: 3,
+        keywords: "r8_",
+        pattern: r"r8_[A-Za-z0-9]{36,}",
+        revoke: "https://replicate.com/account/api-tokens",
+    },
+    Shape {
+        id: "nvidia", name: "NVIDIA key", confidence: .Sure, prefix: 6,
+        keywords: "nvapi-",
+        pattern: r"nvapi-[A-Za-z0-9_-]{40,}",
+        revoke: "https://build.nvidia.com/settings/api-keys",
+    },
+    Shape {
+        id: "cerebras", name: "Cerebras key", confidence: .Sure, prefix: 4,
+        keywords: "csk-",
+        pattern: r"csk-[a-z0-9]{40,}",
+        revoke: "https://cloud.cerebras.ai",
+    },
+    // Code hosts and package registries
+    Shape {
+        id: "github", name: "GitHub token", confidence: .Sure, prefix: 4,
+        keywords: "ghp_ | gho_ | ghu_ | ghs_ | ghr_",
+        pattern: r"gh[pousr]_[A-Za-z0-9]{36,}",
+        revoke: "https://github.com/settings/tokens",
+    },
+    Shape {
+        id: "github-fine", name: "GitHub fine-grained token", confidence: .Sure, prefix: 11,
+        keywords: "github_pat_",
+        pattern: r"github_pat_[A-Za-z0-9_]{50,}",
+        revoke: "https://github.com/settings/personal-access-tokens",
+    },
+    Shape {
+        id: "gitlab", name: "GitLab token", confidence: .Sure, prefix: 6,
+        keywords: "glpat- | gldt- | glrt- | glcbt- | glptt- | glsoat-",
+        pattern: r"gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_.-]{20,}",
+        revoke: "https://gitlab.com/-/user_settings/personal_access_tokens",
+    },
+    Shape {
+        id: "npm", name: "npm token", confidence: .Sure, prefix: 4,
+        keywords: "npm_",
+        pattern: r"npm_[A-Za-z0-9]{36,}",
+        revoke: "https://www.npmjs.com/settings/~/tokens",
+    },
+    Shape {
+        id: "pypi", name: "PyPI token", confidence: .Sure, prefix: 5,
+        keywords: "pypi-ageichlwas",
+        pattern: r"pypi-AgEIcHlwaS[A-Za-z0-9_-]{40,}",
+        revoke: "https://pypi.org/manage/account/token/",
+    },
+    Shape {
+        id: "crates", name: "crates.io token", confidence: .Likely, prefix: 3,
+        keywords: "cio",
+        pattern: r"cio[A-Za-z0-9]{32}",
+        revoke: "https://crates.io/settings/tokens",
+    },
+    Shape {
+        id: "rubygems", name: "RubyGems key", confidence: .Sure, prefix: 9,
+        keywords: "rubygems_",
+        pattern: r"rubygems_[0-9a-f]{48}",
+        revoke: "https://rubygems.org/profile/api_keys",
+    },
+    Shape {
+        id: "docker", name: "Docker token", confidence: .Sure, prefix: 9,
+        keywords: "dckr_pat_ | dckr_oat_",
+        pattern: r"dckr_[po]at_[A-Za-z0-9_-]{24,}",
+        revoke: "https://app.docker.com/settings/personal-access-tokens",
+    },
+    // Clouds and hosting
+    Shape {
+        id: "aws-id", name: "AWS access key ID", confidence: .Sure, prefix: 4,
+        keywords: "akia | asia | abia | acca",
+        pattern: r"(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}",
+        revoke: "https://console.aws.amazon.com/iam/home#/security_credentials",
+    },
+    Shape {
+        id: "google", name: "Google API key", confidence: .Sure, prefix: 4,
+        keywords: "aiza",
+        pattern: r"AIza[0-9A-Za-z_-]{35}",
+        revoke: "https://console.cloud.google.com/apis/credentials",
+    },
+    Shape {
+        id: "google-secret", name: "Google OAuth secret", confidence: .Sure, prefix: 7,
+        keywords: "gocspx-",
+        pattern: r"GOCSPX-[A-Za-z0-9_-]{28}",
+        revoke: "https://console.cloud.google.com/apis/credentials",
+    },
+    Shape {
+        id: "google-token", name: "Google access token", confidence: .Sure, prefix: 5,
+        keywords: "ya29.",
+        pattern: r"ya29\.[A-Za-z0-9_-]{30,}",
+        revoke: "https://myaccount.google.com/connections",
+    },
+    Shape {
+        id: "google-refresh", name: "Google refresh token", confidence: .Sure, prefix: 4,
+        keywords: "1//0",
+        pattern: r"1//0[A-Za-z0-9_-]{36,}",
+        revoke: "https://myaccount.google.com/connections",
+    },
+    Shape {
+        id: "digitalocean", name: "DigitalOcean token", confidence: .Sure, prefix: 7,
+        keywords: "dop_v1_ | doo_v1_ | dor_v1_",
+        pattern: r"do[opr]_v1_[0-9a-f]{64}",
+        revoke: "https://cloud.digitalocean.com/account/api/tokens",
+    },
+    Shape {
+        id: "cloudflare", name: "Cloudflare token", confidence: .Sure, prefix: 5,
+        keywords: "cfut_ | cfat_ | cfk_",
+        pattern: r"cf(?:ut|at|k)_[A-Za-z0-9_-]{36,}",
+        revoke: "https://dash.cloudflare.com/profile/api-tokens",
+    },
+    Shape {
+        id: "tailscale", name: "Tailscale key", confidence: .Sure, prefix: 6,
+        keywords: "tskey-",
+        pattern: r"tskey-[a-z]+-[A-Za-z0-9_-]{16,}",
+        revoke: "https://login.tailscale.com/admin/settings/keys",
+    },
+    Shape {
+        id: "vercel", name: "Vercel token", confidence: .Sure, prefix: 4,
+        keywords: "vcp_ | vci_ | vca_ | vcr_ | vck_",
+        pattern: r"vc[piark]_[A-Za-z0-9]{24,}",
+        revoke: "https://vercel.com/account/settings/tokens",
+    },
+    Shape {
+        id: "netlify", name: "Netlify token", confidence: .Sure, prefix: 4,
+        keywords: "nfp_",
+        pattern: r"nfp_[A-Za-z0-9]{36,}",
+        revoke: "https://app.netlify.com/user/applications",
+    },
+    Shape {
+        id: "fly", name: "Fly.io token", confidence: .Sure, prefix: 4,
+        keywords: "fm2_ | fo1_",
+        pattern: r"(?:fm2|fo1)_[A-Za-z0-9+/=_-]{40,}",
+        revoke: "https://fly.io/user/personal_access_tokens",
+    },
+    Shape {
+        id: "supabase", name: "Supabase key", confidence: .Sure, prefix: 4,
+        keywords: "sbp_ | sb_secret_",
+        pattern: r"(?:sbp_[0-9a-f]{40}|sb_secret_[A-Za-z0-9_-]{20,})",
+        revoke: "https://supabase.com/dashboard/account/tokens",
+    },
+    Shape {
+        id: "neon", name: "Neon key", confidence: .Sure, prefix: 5,
+        keywords: "napi_",
+        pattern: r"napi_[a-z0-9]{40,}",
+        revoke: "https://console.neon.tech/app/settings/api-keys",
+    },
+    Shape {
+        id: "planetscale", name: "PlanetScale secret", confidence: .Sure, prefix: 7,
+        keywords: "pscale_",
+        pattern: r"pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.-]{30,}",
+        revoke: "https://app.planetscale.com",
+    },
+    Shape {
+        id: "databricks", name: "Databricks token", confidence: .Sure, prefix: 4,
+        keywords: "dapi",
+        pattern: r"dapi[0-9a-f]{32}(?:-\d)?",
+        revoke: "https://accounts.cloud.databricks.com",
+    },
+    Shape {
+        id: "vault", name: "HashiCorp Vault token", confidence: .Sure, prefix: 4,
+        keywords: "hvs. | hvb.",
+        pattern: r"hv[sb]\.[A-Za-z0-9_-]{24,}",
+        revoke: "https://developer.hashicorp.com/vault/docs/commands/token/revoke",
+    },
+    Shape {
+        id: "doppler", name: "Doppler token", confidence: .Sure, prefix: 6,
+        keywords: "dp.pt. | dp.st. | dp.sa. | dp.ct.",
+        pattern: r"dp\.(?:pt|st|sa|ct)\.[A-Za-z0-9._-]{36,}",
+        revoke: "https://dashboard.doppler.com",
+    },
+    // Chat, mail and phone
+    Shape {
+        id: "slack", name: "Slack token", confidence: .Sure, prefix: 5,
+        keywords: "xoxb- | xoxp- | xoxa- | xoxr- | xoxs- | xoxe- | xapp-",
+        pattern: r"(?:xox[abprse]|xapp)-[A-Za-z0-9-]{20,}",
+        revoke: "https://api.slack.com/apps",
+    },
+    Shape {
+        id: "slack-hook", name: "Slack webhook", confidence: .Sure, prefix: 0,
+        keywords: "hooks.slack.com/services/",
+        pattern: r"hooks\.slack\.com/services/(T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,})",
+        revoke: "https://api.slack.com/apps",
+    },
+    Shape {
+        id: "discord-hook", name: "Discord webhook", confidence: .Sure, prefix: 0,
+        keywords: "/api/webhooks/",
+        pattern: r"discord(?:app)?\.com/api/webhooks/(\d{17,20}/[A-Za-z0-9_-]{60,})",
+        revoke: "https://discord.com/developers/applications",
+    },
+    Shape {
+        id: "telegram", name: "Telegram bot token", confidence: .Sure, prefix: 0,
+        keywords: ":aa",
+        pattern: r"\d{8,10}:AA[A-Za-z0-9_-]{33}",
+        revoke: "https://t.me/BotFather",
+    },
+    Shape {
+        id: "sendgrid", name: "SendGrid key", confidence: .Sure, prefix: 3,
+        keywords: "sg.",
+        pattern: r"SG\.[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,64}",
+        revoke: "https://app.sendgrid.com/settings/api_keys",
+    },
+    Shape {
+        id: "resend", name: "Resend key", confidence: .Likely, prefix: 3,
+        keywords: "re_",
+        pattern: r"re_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}",
+        revoke: "https://resend.com/api-keys",
+    },
+    // Money
+    Shape {
+        id: "stripe", name: "Stripe secret key", confidence: .Sure, prefix: 8,
+        keywords: "sk_live_ | sk_test_ | rk_live_ | rk_test_",
+        pattern: r"[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
+        revoke: "https://dashboard.stripe.com/apikeys",
+    },
+    Shape {
+        id: "stripe-hook", name: "Webhook signing secret", confidence: .Sure, prefix: 6,
+        keywords: "whsec_",
+        pattern: r"whsec_[A-Za-z0-9+/=]{24,}",
+        revoke: "https://dashboard.stripe.com/webhooks",
+    },
+    Shape {
+        id: "shopify", name: "Shopify token", confidence: .Sure, prefix: 6,
+        keywords: "shpat_ | shpss_ | shpca_ | shppa_",
+        pattern: r"shp(?:at|ss|ca|pa)_[0-9a-fA-F]{32}",
+        revoke: "https://admin.shopify.com",
+    },
+    // Work tools
+    Shape {
+        id: "linear", name: "Linear key", confidence: .Sure, prefix: 8,
+        keywords: "lin_api_ | lin_oauth_",
+        pattern: r"lin_(?:api|oauth)_[A-Za-z0-9]{32,}",
+        revoke: "https://linear.app/settings/account/security",
+    },
+    Shape {
+        id: "notion", name: "Notion token", confidence: .Sure, prefix: 4,
+        keywords: "ntn_",
+        pattern: r"ntn_[A-Za-z0-9]{40,}",
+        revoke: "https://www.notion.so/profile/integrations",
+    },
+    Shape {
+        id: "figma", name: "Figma token", confidence: .Sure, prefix: 5,
+        keywords: "figd_",
+        pattern: r"figd_[A-Za-z0-9_-]{36,}",
+        revoke: "https://www.figma.com/settings",
+    },
+    Shape {
+        id: "atlassian", name: "Atlassian token", confidence: .Sure, prefix: 7,
+        keywords: "atatt3x",
+        pattern: r"ATATT3x[A-Za-z0-9_=-]{60,}",
+        revoke: "https://id.atlassian.com/manage-profile/security/api-tokens",
+    },
+    Shape {
+        id: "postman", name: "Postman key", confidence: .Sure, prefix: 5,
+        keywords: "pmak-",
+        pattern: r"PMAK-[0-9a-f]{24}-[0-9a-f]{34}",
+        revoke: "https://go.postman.co/settings/me/api-keys",
+    },
+    Shape {
+        id: "grafana", name: "Grafana token", confidence: .Sure, prefix: 5,
+        keywords: "glsa_ | glc_",
+        pattern: r"(?:glsa_[A-Za-z0-9]{32}_[0-9a-f]{8}|glc_[A-Za-z0-9+/=]{40,})",
+        revoke: "https://grafana.com/orgs",
+    },
+    Shape {
+        id: "sentry", name: "Sentry token", confidence: .Sure, prefix: 7,
+        keywords: "sntrys_ | sntryu_",
+        pattern: r"sntry[su]_[A-Za-z0-9+/=_-]{40,}",
+        revoke: "https://sentry.io/settings/account/api/auth-tokens/",
+    },
+    Shape {
+        id: "newrelic", name: "New Relic key", confidence: .Sure, prefix: 5,
+        keywords: "nrak-",
+        pattern: r"NRAK-[A-Z0-9]{27}",
+        revoke: "https://one.newrelic.com/api-keys",
+    },
+    Shape {
+        id: "onepassword", name: "1Password service token", confidence: .Sure, prefix: 4,
+        keywords: "ops_eyj",
+        pattern: r"ops_eyJ[A-Za-z0-9_-]{60,}",
+        revoke: "https://my.1password.com/developer-tools",
+    },
+    Shape {
+        id: "age", name: "age private key", confidence: .Sure, prefix: 16,
+        keywords: "age-secret-key-1",
+        pattern: r"AGE-SECRET-KEY-1[A-Z0-9]{50,}",
+        revoke: "",
+    },
+    // Formats
+    Shape {
+        id: "private-key", name: "Private key", confidence: .Sure, prefix: 0,
+        keywords: "private key----- | private key block-----",
+        pattern: r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----((?:[A-Za-z0-9+/=\s:,.\-]|\\+[nrt])+?)(?:\\+[nr]|\s)*-----END",
+        revoke: "",
+    },
+    Shape {
+        id: "jwt", name: "Signed token (JWT)", confidence: .Likely, prefix: 3,
+        keywords: "eyj",
+        pattern: r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}",
+        revoke: "",
+    },
+    Shape {
+        id: "url-password", name: "Password in a URL", confidence: .Likely, prefix: 0,
+        keywords: "://",
+        pattern: r#"[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s:/@"'\\<>`]{0,64}:([^\s/@"'\\<>`]{4,128})@[A-Za-z0-9.\[-]"#,
+        revoke: "",
+    },
+    Shape {
+        id: "bearer", name: "Authorization header", confidence: .Likely, prefix: 0,
+        keywords: "bearer  | authorization",
+        pattern: r#"(?i)(?:authorization\\*["']?\s*[:=]\s*\\*["']?\s*(?:basic|token|bearer)|\bbearer)\s+([A-Za-z0-9+/=._~-]{16,})"#,
+        revoke: "",
+    },
+]

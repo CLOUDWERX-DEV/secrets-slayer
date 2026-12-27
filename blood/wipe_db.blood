@@ -1,0 +1,110 @@
+/// Masks secrets inside a database: all or nothing, checked before it's kept, and with the old pages cleared out.
+namespace slayer.wipe.db
+
+pub struct CellMark {
+    pub table: str
+    pub column: str
+    pub row: slayer.cells.Row
+    pub mark: slayer.wipe.Mark
+}
+
+priv fn same_cell(a: CellMark, b: CellMark) -> bool { a.table == b.table && a.column == b.column && a.row.label() == b.row.label() }
+
+/// Returns what stayed. `note` is set when old copies may still be in the file's free space.
+pub fn wipe(path: str, marks: Vec<CellMark>, mut note: Option<str>) -> Vec<slayer.wipe.Stay> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let db = slayer.sql.Db.open(path, .Write)?
+    defer slayer.sql.Db.close(move db)
+    db.run("PRAGMA secure_delete = 1", [])?
+    let known = slayer.cells.tables(db)?
+    db.run("BEGIN IMMEDIATE", [])?
+    let stay = try {
+        let s = change(db, known, marks)?
+        db.run("COMMIT", [])?
+        s
+    } catch {
+        slayer.Fault { text } => {
+            db.run("ROLLBACK", []) ?? ()
+            fail slayer.Fault { text }
+        }
+    }
+    try { scrub(db)? } catch { slayer.Fault { text } => note = .Some(text) }
+    stay
+}
+
+priv fn leave(mut stay: Vec<slayer.wipe.Stay>, from: u64, to: u64, why: str) {
+    for i in from..to { stay.push(slayer.wipe.Stay { mark: i, why: why.clone() }) }
+}
+
+priv fn table_of(known: Vec<slayer.cells.Table>, name: str) -> Option<u64> {
+    for i in 0..known.len() {
+        if known[i].name == name && !known[i].login { return .Some(i) }
+    }
+    .None
+}
+
+priv fn change(
+    db: slayer.sql.Db,
+    known: Vec<slayer.cells.Table>,
+    marks: Vec<CellMark>,
+) -> Vec<slayer.wipe.Stay> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let stay: Vec<slayer.wipe.Stay> = []
+    let changed = false
+    let to: u64 = 0
+    while to < marks.len() {
+        let from = to
+        while to < marks.len() && same_cell(marks[to], marks[from]) { to += 1 }
+        let m: view CellMark = marks[from]
+        let .Some(number) = table_of(known, m.table) else {
+            leave(mut stay, from, to, "its table is gone")
+            continue
+        }
+        let t: view slayer.cells.Table = known[number]
+        let cell: Option<(Vec<u8>, bool)> = try { .Some(slayer.cells.read_one(db, t, m.column, m.row)?) } catch { slayer.Fault { .. } => .None }
+        let .Some((old, is_text)) = cell else {
+            leave(mut stay, from, to, "its row is gone")
+            continue
+        }
+        let new = old.clone()
+        for i in from..to {
+            let (a, b) = (marks[i].mark.offset, marks[i].mark.offset + marks[i].mark.len)
+            if b <= old.len() && slayer.wipe.still_there(marks[i].mark.secret, old.view_of()[a..b]) {
+                let x = slayer.wipe.blank(old.view_of()[a..b])
+                for k in 0..x.len() { new[a + k] = x[k] }
+            } else {
+                leave(mut stay, i, i + 1, "the chat changed since the scan")
+            }
+        }
+        if slayer.ascii.same(new, old) { continue }
+        if slayer.json.parse(old) is .Some(before) {
+            let fine = if slayer.json.parse(new) is .Some(after) { slayer.json.same_shape(before, after) } else { false }
+            if !fine {
+                leave(mut stay, from, to, "masking it would break the record it's in")
+                continue
+            }
+        }
+        if is_text && !std.bytes.is_valid_utf8(new) { fail slayer.Fault { text: "invalid utf-8 in ${m.table}.${m.column}" } }
+        let (cond, more) = slayer.cells.condition(t, m.row, 2)
+        let values: Vec<slayer.sql.Val> = [if is_text { slayer.sql.Val.Text(new) } else { slayer.sql.Val.Blob(new) }]
+        values.append_move(more)
+        db.run("UPDATE ${slayer.cells.quote(t.name)} SET ${slayer.cells.quote(m.column)} = ?1 WHERE $cond", values)?
+        changed = true
+    }
+    if changed {
+        let health = db.one("PRAGMA quick_check(1)", [])?
+        if health != "ok" {
+            fail slayer.Fault { text: "the database didn't pass its own check, so nothing in it was changed ($health)" }
+        }
+    }
+    stay
+}
+
+/// Clears out the places a changed value can linger: the search index, free pages and the write-ahead log.
+pub fn scrub(db: slayer.sql.Db) needs { slayer.sql.Lib } fails { slayer.Fault } {
+    for t in slayer.cells.search_tables(db)? {
+        let name = slayer.cells.quote(t.0)
+        db.run("INSERT INTO $name($name) VALUES('optimize')", [])?
+    }
+    db.run("VACUUM", [])?
+    let busy = try { db.one("PRAGMA wal_checkpoint(TRUNCATE)", [])? } catch { slayer.Fault { .. } => "0" }
+    if busy != "0" { fail slayer.Fault { text: "another program is using it" } }
+}

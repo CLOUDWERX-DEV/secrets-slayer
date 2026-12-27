@@ -1,0 +1,411 @@
+/// What's on screen and what can be done to it. Nothing in here draws.
+namespace slayer.state
+
+@derive(Copy, Eq)
+pub enum Pane { Apps, Kills, Places }
+
+/// Everything a key or a click can ask for.
+@derive(Copy, Eq)
+pub enum Act {
+    Quit
+    Close
+    Go(Pane)
+    NextPane(i64)
+    Move(i64)
+    Edge(bool)
+    PickApp(u64)
+    PickKill(u64)
+    PickPlace(u64)
+    Mark
+    MarkAll
+    Enter
+    Least
+    Filter
+    Rescan
+    Hunt
+    Slay
+    Strike
+    Cursed
+    Live
+    Look
+    Reveal
+    Edit
+    Folder
+    Revoke(u64)
+    RevokeThis
+    Ignore
+    Settings
+    Help
+    Gore(i64)
+    Motion
+    Forgive
+    EditConfig
+    Scroll(i64)
+}
+
+pub struct Question { pub cursed: bool = false, pub live: bool = false, pub in_use: std.Set<u64> }
+
+pub struct Ending { pub outcome: slayer.wipe.Outcome, pub revoke: Vec<(str, str)>, pub passwords: bool }
+
+pub struct Scene { pub around: slayer.context.Around, pub title: str, pub revealed: bool = false }
+
+pub enum Overlay {
+    Help
+    Settings(u64)
+    Hunt(str)
+    Confirm(Question)
+    Result(Ending)
+    Look(Scene)
+}
+
+@derive(Copy)
+pub enum Job {
+    Scan { hunt: bool }
+    Slay { total: u64, dead: u64 }
+}
+
+/// Work for the background.
+pub enum Order {
+    Scan { sources: Vec<slayer.apps.Source>, prey: Option<slayer.Secret>, number: u64 }
+    Slay { report: slayer.Report, chosen: Vec<u64>, opts: slayer.wipe.Options, slow: bool }
+}
+
+/// What the background says.
+pub enum News {
+    Found { report: slayer.Report, hunt: bool, number: u64 }
+    Struck(u64)
+    Over(slayer.wipe.Outcome)
+    Failed(str)
+}
+
+pub struct State {
+    pub cfg: slayer.config.Config
+    pub apps: Vec<slayer.apps.App>
+    pub sealed: u64
+    pub report: slayer.Report = slayer.Report {}
+    /// Which apps the report covers.
+    pub scanned: std.Set<u64>
+    pub hunting: bool = false
+    pub ignored: u64 = 0
+    pub least: slayer.rules.Confidence = slayer.rules.Confidence.Likely
+    pub filter: str = ""
+    pub typing: bool = false
+    pub marked: std.Set<u64>
+    /// Places to leave alone, as `wipe.spare` numbers them.
+    pub spared: std.Set<u64>
+    pub pane: Pane = Pane.Kills
+    pub app: u64 = 0
+    pub kill: u64 = 0
+    pub place: u64 = 0
+    pub overlay: Option<Overlay> = .None
+    pub scroll: u64 = 0
+    pub job: Option<Job> = .None
+    /// How far the scan is, and how much it has seen.
+    pub share: f64 = 0.0
+    pub seen: u64 = 0
+    /// Work that's waiting to be handed over, and the number of the last scan.
+    pub orders: Vec<Order> = []
+    pub scans: u64 = 0
+    /// The time on the clock. Everything below that has a time in it counts from there.
+    pub now: u64
+    pub started: u64
+    pub splash: Option<u64>
+    pub gore: slayer.gore.Gore
+    /// Findings that were just hit, and when.
+    pub dying: Vec<(u64, u64)> = []
+    /// The ones whose blood already flew.
+    pub burst: std.Set<u64>
+    pub toast: Option<(str, u64)> = .None
+    pub quit: bool = false
+}
+
+/// Scrolled as far as it goes.
+pub const FAR: u64 = 1 << 40
+
+pub fn State.new(move cfg: slayer.config.Config, now: u64, seed: u64) -> State needs { std.sys.Fs, std.sys.Env } {
+    let apps = cfg.detect()
+    let first: u64 = 0
+    for i in 0..apps.len() {
+        if apps[apps.len() - 1 - i].installed { first = apps.len() - 1 - i }
+    }
+    let s = State {
+        gore: slayer.gore.Gore.new(cfg.set.gore, seed),
+        sealed: slayer.apps.sealed(apps),
+        cfg,
+        apps,
+        scanned: std.Set.new(),
+        marked: std.Set.new(),
+        spared: std.Set.new(),
+        burst: std.Set.new(),
+        app: first,
+        now,
+        started: now,
+        splash: .Some(now),
+    }
+    s.scan(.None)
+    s
+}
+
+/// Seconds since a moment.
+pub fn State.since(s: State, when: u64) -> f32 { (slayer.ascii.less(s.now, when).to_f64() / 1000000000.0).to_f32() }
+
+pub fn State.say(mut s: State, text: str) { s.toast = .Some((text.clone(), s.now)) }
+
+/// The blade across the screen. Without motion nothing would ever take it away again.
+pub fn State.swing(mut s: State) {
+    if s.cfg.set.motion { s.gore.swing() }
+}
+
+/// Starts looking: for everything, or for one value the person typed.
+pub fn State.scan(mut s: State, prey: Option<slayer.Secret>) needs { std.sys.Fs, std.sys.Env } {
+    if s.job is .Some(.Slay { .. }) { return }
+    s.apps = s.cfg.detect()
+    s.scanned = std.Set.new()
+    for i in 0..s.apps.len() {
+        if s.apps[i].on { s.scanned.insert(i) }
+    }
+    s.scans += 1
+    s.share = 0.0
+    s.seen = 0
+    s.job = .Some(.Scan { hunt: prey.is_some() })
+    s.orders.push(.Scan { sources: slayer.apps.sources(s.apps), prey: prey.clone(), number: s.scans })
+}
+
+/// Whether a place counts right now: its app is on.
+pub fn State.on(s: State, p: slayer.Place) -> bool {
+    if p.source >= s.report.sources.len() { return false }
+    let app = s.report.sources[p.source].app
+    app < s.apps.len() && s.apps[app].on
+}
+
+pub fn State.places(s: State, finding: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if finding >= s.report.findings.len() { return out }
+    let f: view slayer.Finding = s.report.findings[finding]
+    for i in 0..f.places.len() {
+        if s.on(f.places[i]) { out.push(i) }
+    }
+    out
+}
+
+priv fn State.matches(s: State, f: slayer.Finding, q: str) -> bool {
+    if q.is_empty() || f.name.lower().contains(q) || f.rule.contains(q) { return true }
+    for p in f.places {
+        let from: view slayer.apps.Source = s.report.sources[p.source]
+        if from.app < s.apps.len() && s.apps[from.app].name.lower().contains(q) { return true }
+        if from.path.lower().contains(q) { return true }
+    }
+    false
+}
+
+/// The findings in the list, by their number in the report.
+pub fn State.list(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = s.filter.lower()
+    for i in 0..s.report.findings.len() {
+        let f: view slayer.Finding = s.report.findings[i]
+        if f.confidence < s.least { continue }
+        let there = for p in f.places {
+            if s.on(p) { break true }
+        } else { false }
+        if there && s.matches(f, q) { out.push(i) }
+    }
+    out
+}
+
+pub fn State.current(s: State) -> Option<u64> {
+    let all = s.list()
+    if s.kill < all.len() { .Some(all[s.kill]) } else { .None }
+}
+
+/// What would be slain: marked, in the list, in apps that are on, and not spared.
+pub fn State.doomed(s: State) -> Vec<(u64, Vec<u64>)> {
+    let out: Vec<(u64, Vec<u64>)> = []
+    for i in s.list() {
+        if !s.marked.contains(i) { continue }
+        let left: Vec<u64> = []
+        for p in s.places(i) {
+            if !s.spared.contains(slayer.wipe.spare(i, p)) { left.push(p) }
+        }
+        if !left.is_empty() { out.push((i, left)) }
+    }
+    out
+}
+
+pub fn State.copies(s: State) -> u64 {
+    let n: u64 = 0
+    for d in s.doomed() { n += d.1.len() }
+    n
+}
+
+/// Takes in what the background says.
+pub fn State.hear(mut s: State, move news: News) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match news {
+        .Found { report, hunt, number } => {
+            // An older scan that was overtaken doesn't count.
+            if number != s.scans { return }
+            s.job = .None
+            let r = report.clone()
+            s.ignored = s.cfg.drop_ignored(mut r)
+            s.arrive(move r, hunt)
+        }
+        .Struck(f) => {
+            if s.job is .Some(.Slay { total, dead }) { s.job = .Some(.Slay { total, dead: dead + 1 }) }
+            for d in s.dying {
+                if d.0 == f { return }
+            }
+            s.dying.push((f, s.now))
+        }
+        .Over(outcome) => {
+            s.job = .None
+            s.aftermath(outcome)
+        }
+        .Failed(why) => {
+            s.job = .None
+            s.say("Stopped: $why")
+        }
+    }
+}
+
+priv fn State.arrive(mut s: State, move report: slayer.Report, hunt: bool) {
+    s.hunting = hunt
+    if !report.trouble.is_empty() {
+        let more = if report.trouble.len() > 1 { " (and ${report.trouble.len() - 1} more)" } else { "" }
+        s.say("Couldn't read ${report.trouble[0]}$more")
+    }
+    s.report = report
+    s.spared = std.Set.new()
+    s.dying = []
+    s.burst = std.Set.new()
+    s.marked = std.Set.new()
+    for i in 0..s.report.findings.len() {
+        if s.report.findings[i].confidence >= slayer.rules.Confidence.Likely { s.marked.insert(i) }
+    }
+    s.kill = 0
+    s.place = 0
+    if !hunt { return }
+    if s.report.findings.is_empty() {
+        s.say("No trace of it. It's not in any log.")
+    } else {
+        s.say("Found it. S slays every copy, R goes back to the full list.")
+    }
+}
+
+/// Keeps the settings. Says so when that didn't work.
+pub fn State.save(mut s: State, what: str) needs { std.sys.Fs, std.sys.Process } {
+    try { s.cfg.save()? } catch { slayer.Fault { text } => s.say("Couldn't save $what: $text") }
+}
+
+priv fn State.aftermath(mut s: State, o: slayer.wipe.Outcome) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    s.cfg.set.body_count += o.total()
+    s.save("the body count")
+    let pages: Vec<(str, str)> = []
+    let passwords = false
+    for i in 0..s.report.findings.len() {
+        if o.wiped[i] == 0 { continue }
+        let f: view slayer.Finding = s.report.findings[i]
+        if f.revoke.is_empty() {
+            passwords = true
+            continue
+        }
+        let there = false
+        for p in pages {
+            if p.0 == f.name && p.1 == f.revoke { there = true }
+        }
+        if !there { pages.push((f.name.clone(), f.revoke.clone())) }
+    }
+    pages.sort_by { a, b =>
+        let by_name = std.text.cmp(a.0, b.0)
+        if by_name is .Equal { std.text.cmp(a.1, b.1) } else { by_name }
+    }
+    s.scroll = 0
+    s.overlay = .Some(.Result(Ending { outcome: o.clone(), revoke: pages, passwords }))
+    s.scan(.None)
+}
+
+pub fn State.ask(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if s.job.is_some() {
+        s.say("Hold on, still busy.")
+        return
+    }
+    if s.copies() == 0 {
+        s.say("Nothing is marked. Space marks the one you're on, A marks them all.")
+        return
+    }
+    let live = slayer.live.Live.now()
+    let in_use: std.Set<u64> = std.Set.new()
+    let looked: std.Set<u64> = std.Set.new()
+    for d in s.doomed() {
+        for p in d.1 {
+            let from = s.report.findings[d.0].places[p].source
+            if !looked.insert(from) { continue }
+            if live.has(s.report.sources[from].path) { in_use.insert(from) }
+        }
+    }
+    s.scroll = 0
+    s.overlay = .Some(.Confirm(Question { in_use }))
+}
+
+/// Counts for the question: copies to slay, cursed ones, ones in use, and logs.
+@derive(Copy)
+pub struct Stakes { pub copies: u64 = 0, pub risky: u64 = 0, pub busy: u64 = 0, pub logs: u64 = 0 }
+
+pub fn State.stakes(s: State, q: Question) -> Stakes {
+    let out = Stakes {}
+    let logs: std.Set<u64> = std.Set.new()
+    for d in s.doomed() {
+        for n in d.1 {
+            let p: view slayer.Place = s.report.findings[d.0].places[n]
+            if p.cursed is .Some(.Keyed) { continue }
+            let used = q.in_use.contains(p.source)
+            if p.cursed.is_some() { out.risky += 1 }
+            if used { out.busy += 1 }
+            if (q.cursed || p.cursed.is_none()) && (q.live || !used) {
+                out.copies += 1
+                logs.insert(p.source)
+            }
+        }
+    }
+    out.logs = logs.len()
+    out
+}
+
+pub fn State.strike(mut s: State) {
+    let .Some(.Confirm(q)) = s.overlay.clone() else { return }
+    let total = s.stakes(q).copies
+    if total == 0 {
+        s.say("There's nothing left to slay with those left out.")
+        return
+    }
+    let chosen: Vec<u64> = []
+    let spare: std.Set<u64> = std.Set.new()
+    for d in s.doomed() {
+        chosen.push(d.0)
+        for p in 0..s.report.findings[d.0].places.len() { spare.insert(slayer.wipe.spare(d.0, p)) }
+        for p in d.1 { let _ = spare.remove(slayer.wipe.spare(d.0, p)) }
+    }
+    let opts = slayer.wipe.Options { cursed: q.cursed, live: q.live, spare }
+    s.orders.push(.Slay { report: s.report.clone(), chosen, opts, slow: s.cfg.set.motion })
+    s.overlay = .None
+    s.swing()
+    s.job = .Some(.Slay { total, dead: 0 })
+}
+
+pub fn State.look(mut s: State) needs { std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let .Some(at) = s.here() else { return }
+    let f = s.report.findings[at.0].clone()
+    let p = f.places[at.1].clone()
+    try {
+        let around = slayer.context.around(s.report, f, p)?
+        let spot = if p.line > 0 { ":${p.line}" } else { "" }
+        s.scroll = FAR
+        s.overlay = .Some(.Look(Scene { around, title: "${slayer.path.name(s.report.sources[p.source].path)}$spot" }))
+    } catch { slayer.Fault { text } => s.say("Can't show it: $text") }
+}
+
+/// The finding and place the cursor is on.
+pub fn State.here(s: State) -> Option<(u64, u64)> {
+    let f = s.current() ?? return .None
+    let all = s.places(f)
+    if s.place < all.len() { .Some((f, all[s.place])) } else { .None }
+}

@@ -1,0 +1,71 @@
+/// Finds out which logs an app has open right now, so nothing is changed under a chat that's still going.
+namespace slayer.live
+
+/// A log written this recently counts as in use, because most apps open it only for a moment to add a line.
+priv const RECENT_NS: i64 = 120000000000
+
+pub struct Live { priv open: std.Set<str> }
+
+pub fn Live.now() -> Live needs { std.sys.Fs, std.sys.Process } { Live { open: open_files() } }
+
+pub fn Live.has(l: Live, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let real = std.sys.Fs.resolve(path) ?? path.clone()
+    let wal = "$real-wal"
+    if l.open.contains(real) || l.open.contains(wal) { return true }
+    is_fresh(real) || is_fresh(wal)
+}
+
+priv fn is_fresh(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let s = std.sys.Fs.stat(path)?
+        if s.len == 0 { return false }
+        let age = std.sys.Clock.wall().ns - s.modified.ns
+        age >= 0 && age < RECENT_NS
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn is_number(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if !slayer.ascii.is_digit(b) { return false }
+    }
+    true
+}
+
+/// Linux says it in `/proc`, macOS has `lsof` for it.
+priv fn open_files() -> std.Set<str> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Linux { from_proc() } else { from_lsof() }
+}
+
+priv fn from_proc() -> std.Set<str> needs { std.sys.Fs, std.sys.Process } {
+    let out: std.Set<str> = std.Set.new()
+    let me = "${std.sys.Process.pid()}"
+    for p in std.sys.Fs.list("/proc") ?? [] {
+        if !is_number(p.name) || p.name == me { continue }
+        let dir = "/proc/${p.name}/fd"
+        for fd in std.sys.Fs.list(dir) ?? [] {
+            let to = std.sys.Fs.read_link("$dir/${fd.name}") ?? ""
+            if !to.starts_with("/") || slayer.path.below(to, "/dev").is_some() || slayer.path.below(to, "/proc").is_some() { continue }
+            out.insert(to)
+        }
+    }
+    out
+}
+
+priv fn from_lsof() -> std.Set<str> needs { std.sys.Process } {
+    let out: std.Set<str> = std.Set.new()
+    let me = "p${std.sys.Process.pid()}"
+    let cmd = std.sys.Command {
+        program: "lsof",
+        args: ["-w", "-n", "-P", "-Fpn"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let text = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => return out }
+    let mine = false
+    for line in text.split("\n") {
+        if line.starts_with("p") { mine = line == me } else if line.starts_with("n/") && !mine { out.insert(line[1..].clone()) }
+    }
+    out
+}

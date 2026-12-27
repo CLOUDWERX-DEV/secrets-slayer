@@ -1,0 +1,21 @@
+/// Prints every hit in a file of records split by byte 30, to compare with the original.
+namespace slayer.dev.hits
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, slayer.rules.BadRule } {
+    let data = std.sys.Fs.read(std.os.args()[0])?
+    let r = slayer.rules.Rules.new([])?
+    let desk = r.desk()
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let from: u64 = 0
+    let n: u64 = 0
+    while from < data.len() {
+        let to = std.bytes.find_byte(data, from, data.len(), 30)
+        for h in r.find(mut desk, data.view_of()[from..to]) {
+            out.push_str("$n ${h.start} ${h.end} ${r.list[h.rule].id} ${h.confidence.label()}\n")
+        }
+        n += 1
+        from = to + 1
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

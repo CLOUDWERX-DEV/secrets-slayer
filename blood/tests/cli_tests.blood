@@ -1,0 +1,175 @@
+/// Runs the whole program against a pretend home, the way a script would.
+namespace slayer.tests
+
+struct Said { code: u8, text: str }
+
+/// Runs it with other settings, other input, and no terminal. Nothing it says may have a secret in it.
+priv fn run(home: str, args: Vec<str>, input: str) -> Said needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths,
+    std.os.ExitCleanup, std.sys.Tty, std.sys.Random, std.sys.Poll
+} {
+    let vars: Vec<(str, str)> = [("HOME", home.clone()), ("XDG_CONFIG_HOME", "$home/conf")]
+    let map = std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move map), std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let code = slayer.serve(args)
+        let text = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        text.push(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()))
+        let f = slayer.demo.fakes()
+        for v in [f.github, f.openai, f.anthropic, f.aws, f.stripe, f.database, f.router, f.nas] {
+            if text.contains(v) { return Said { code: 99, text: "it printed a secret" } }
+        }
+        Said { code, text }
+    }
+}
+
+test "scan, then slay, then clean" {
+    provide { World } {
+        let h = folder("cli")
+        defer gone(h)
+        let _ = slayer.demo.build(h)?
+        assert run(h, ["scan"], "").code == 0
+        assert run(h, ["scan", "--check", "--places"], "").code == 1
+        let json = run(h, ["scan", "--json"], "")
+        assert slayer.json.parse(std.bytes.of_str(json.text)).is_some()
+        assert json.text.split("\"left_out\"").len() == 10
+        assert run(h, ["slay", "--dry-run"], "").text.contains("Nothing was changed")
+        let shy = run(h, ["slay"], "")
+        assert shy.code == 3 && shy.text.contains("--yes")
+        assert run(h, ["scan", "--check"], "").code == 1
+        let done = run(h, ["slay", "--yes", "--cursed"], "")
+        assert done.code == 0 && done.text.contains("27 copies slain in 14 logs")
+        assert run(h, ["scan", "--check", "--least", "maybe"], "").code == 0
+    }
+}
+
+test "hunting from stdin and a file" {
+    provide { World } {
+        let h = folder("cli-hunt")
+        defer gone(h)
+        let f = slayer.demo.build(h)?
+        assert run(h, ["hunt", "--stdin", "--yes", "--cursed"], "${f.router}\n").text.contains("3 copies slain")
+        write("$h/some.env", "# mine\nPORT=8080\nKEY=\"${f.stripe}\"\nOTHER='${f.aws}'\n")
+        assert run(h, ["hunt", "--env", "$h/some.env", "--yes"], "").text.contains("4 copies slain")
+        let short = run(h, ["hunt", "--stdin", "--yes"], "abc\n")
+        assert short.code == 3 && short.text.contains("too short")
+    }
+}
+
+test "apps can be switched and picked" {
+    provide { World } {
+        let h = folder("cli-apps")
+        defer gone(h)
+        let _ = slayer.demo.build(h)?
+        assert run(h, ["apps", "off", "codex", "pi"], "").text.contains("off")
+        let some = run(h, ["scan", "--json"], "").text
+        assert !some.contains("rollout-") && some.contains(".claude")
+        assert run(h, ["scan", "--app", "codex", "--places"], "").text.contains("rollout-")
+        let _ = run(h, ["apps", "on", "codex"], "")
+        assert run(h, ["scan", "--places"], "").text.contains("rollout-")
+        assert run(h, ["scan", "--app", "nope"], "").text.contains("Pick from: claude, codex")
+    }
+}
+
+test "your own rules and apps work like the guide says" {
+    provide { World } {
+        let h = folder("cli-guide")
+        defer gone(h)
+        let parts = std.text.from_utf8_lossy(read("../docs/SETTINGS.md")).split("```toml\n")
+        assert parts.len() == 4
+        let settings = ""
+        for i in 1..4u64 { settings.push("${parts[i].split("```")[0]}\n") }
+        write("$h/conf/secrets-slayer/config.toml", settings)
+        let token = "acme_${std.text.repeat("k3x9", 8)}"
+        write("$h/.mytool/chats/2026/a.jsonl", "{\"text\":\"use $token now\"}\n")
+        let found = run(h, ["scan", "--app", "my-tool", "--places"], "")
+        assert found.text.contains("Acme token") && found.text.contains("a.jsonl:1")
+        let _ = run(h, ["slay", "--app", "my-tool", "--yes", "--live"], "")
+        let now = std.text.from_utf8_lossy(read("$h/.mytool/chats/2026/a.jsonl"))
+        assert now == "{\"text\":\"use ${std.text.repeat("X", token.len())} now\"}\n"
+        write("$h/conf/secrets-slayer/config.toml", "gorre = 1")
+        assert run(h, ["scan"], "").text.contains("mistake")
+    }
+}
+
+test "mistakes on the command line are explained" {
+    provide { World } {
+        let slip = run("/nowhere", ["scan", "--leest", "sure"], "")
+        assert slip.code == 2
+        assert slip.text == "error: unexpected argument '--leest' found\n\n  tip: a similar argument exists: '--least'\n\nUsage: slayer scan --least <LEAST>\n\nFor more information, try '--help'.\n"
+        assert run("/nowhere", ["--version"], "").text == "slayer ${slayer.VERSION}\n"
+        assert run("/nowhere", ["completions", "zsh"], "").text.starts_with("#compdef slayer")
+    }
+}
+
+test "the version is the same everywhere" {
+    provide { World } {
+        assert has(read("package.blood"), "version: \"${slayer.VERSION}\"")
+        assert has(read("../Cargo.toml"), "\nversion = \"${slayer.VERSION}\"")
+    }
+}
+
+test "settings survive a round trip" {
+    let s = slayer.settings.Settings { off: ["pi"], gore: 3, motion: false, editor: "code \"x\" \\ y", salt: "00", body_count: 12 }
+    s.apps.push(slayer.apps.CustomApp { name: "It's mine", paths: ["~/a/*.log", "/b"] })
+    s.rules.push(slayer.rules.CustomRule { name: "t", pattern: "A-(\\d+)\"" })
+    let text = slayer.settings.written(s)
+    let back = slayer.settings.read(text)?
+    assert slayer.settings.written(back) == text
+    assert back.gore == 3 && !back.motion && back.body_count == 12 && back.editor == s.editor
+    assert back.apps[0].paths.len() == 2 && back.rules[0].pattern == s.rules[0].pattern
+}
+
+priv fn arguments(editor: str) -> str needs { std.sys.Env } { std.text.join(slayer.open.editor(editor, "/a/b.jsonl", 7).args, " ") }
+
+test "editors go to the line" {
+    provide { std.sys.Env.Empty } {
+        assert arguments("nvim") == "+7 /a/b.jsonl"
+        assert arguments("code --wait") == "--wait -g /a/b.jsonl:7"
+        assert arguments("/usr/bin/hx") == "/a/b.jsonl:7"
+        assert arguments("something-else") == "/a/b.jsonl"
+        assert slayer.open.editor("nvim", "/a", 1).in_terminal
+        assert !slayer.open.editor("code", "/a", 1).in_terminal
+    }
+}
+
+/// What the decoder makes of what a terminal sends, in words.
+priv fn one(bytes: str) -> str {
+    let out = ""
+    let d = slayer.keys.Decoder.new()
+    for e in d.feed(std.bytes.of_str(bytes), false) {
+        match e {
+            .Key(k) => {
+                if k.ctrl { out.push("ctrl ") }
+                if k.alt { out.push("alt ") }
+                match k.code {
+                    .Char(c) => out.push_char(std.text.Char(c)),
+                    .Esc => out.push("esc"),
+                    .Up => out.push("up"),
+                    .PageDown => out.push("pgdn"),
+                    .BackTab => out.push("backtab"),
+                    .Enter => out.push("enter"),
+                    _ => out.push("?"),
+                }
+            }
+            .Paste(t) => out.push("paste $t"),
+            .Mouse { what, x, y } => out.push("${if what is .Left { "left" } else { "other" }} $x $y"),
+            .Focus(on) => out.push("focus $on"),
+            .Nothing => out.push("-"),
+        }
+        out.push("|")
+    }
+    out
+}
+
+test "keys and clicks are read however they arrive" {
+    let d = slayer.keys.Decoder.new()
+    assert one("a\u{1b}[A\u{1b}OA\u{1b}[6~\u{1b}[Z\r") == "a|up|up|pgdn|backtab|enter|"
+    assert one("é\u{3}\u{1b}x\u{1b}") == "é|ctrl c|alt x|esc|"
+    assert one("\u{1b}[<0;5;7M\u{1b}[<0;5;7m\u{1b}[I") == "left 4 6|other 4 6|focus true|"
+    assert one("\u{1b}[200~two\nlines\u{1b}[201~z") == "paste two\nlines|z|"
+    assert one("\u{1b}[1;5A\u{1b}[97;5u") == "ctrl up|ctrl a|"
+    // A sequence may come in pieces.
+    assert d.feed(std.bytes.of_str("\u{1b}["), true).is_empty()
+    assert d.feed(std.bytes.of_str("A"), false).len() == 1
+}

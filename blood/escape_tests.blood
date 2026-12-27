@@ -1,0 +1,21 @@
+namespace slayer.escape
+
+test "takes off nested escaping" {
+    assert slayer.ascii.same(canonical(r#"a\\\"b"#, true), "a\"b")
+    assert slayer.ascii.same(canonical(r"C:\new", false), r"C:\new")
+}
+
+test "finds every spelling" {
+    let s = spellings("p\"é w")
+    for want in ["p\"é w", "p\\\"é w", "p\\\\\\\"é w", "p\\\"\\u00e9 w", "p%22%C3%A9%20w"] {
+        assert s.any { x => slayer.ascii.same(x, want) }
+    }
+    assert spellings("plain12").len() == 1
+}
+
+test "knows where a word starts" {
+    assert word_edge_before(r"line\nsk-1", 6)
+    assert word_edge_before("\\u001b[32msk-1", 10)
+    assert !word_edge_before("task-1", 2)
+    assert !word_edge_before("brown", 4)
+}

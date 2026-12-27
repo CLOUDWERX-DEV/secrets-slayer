@@ -1,0 +1,73 @@
+/// What a key, a click or pasted text does to the screen.
+namespace slayer.tui
+
+/// One event from the terminal. Gives back an editor when one has to be started.
+pub fn handle(mut s: slayer.state.State, mut h: slayer.draw.Hits, e: slayer.keys.Event) -> Option<slayer.open.Editor> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, slayer.sql.Lib, slayer.zstd.Zstd
+} {
+    match e {
+        .Key(k) => {
+            if s.splash.is_none() && slayer.act.typed(mut s, k) { return .None }
+            let what = slayer.act.key(s, k) ?? (if s.splash.is_some() { slayer.state.Act.Close } else { return .None })
+            slayer.act.act(mut s, what)
+        }
+        .Paste(text) => {
+            slayer.act.pasted(mut s, text)
+            .None
+        }
+        .Mouse { what, x, y } => {
+            h.pointer = .Some((x, y))
+            match what {
+                .Left => left(mut s, h, x, y),
+                .Right => {
+                    let a = h.at(x, y) ?? return .None
+                    if a is .PickKill(_) || a is .PickPlace(_) {
+                        let _ = slayer.act.act(mut s, a)
+                        return slayer.act.act(mut s, .Mark)
+                    }
+                    .None
+                }
+                .ScrollUp => wheel(mut s, h, x, y, -1),
+                .ScrollDown => wheel(mut s, h, x, y, 1),
+                .Other => .None,
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn left(mut s: slayer.state.State, h: slayer.draw.Hits, x: i64, y: i64) -> Option<slayer.open.Editor> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, slayer.sql.Lib, slayer.zstd.Zstd
+} {
+    if s.splash.is_some() { return slayer.act.act(mut s, .Close) }
+    let spot = h.at(x, y)
+    if spot.is_none() {
+        let pane = h.pane(x, y) ?? return .None
+        return slayer.act.act(mut s, .Go(pane))
+    }
+    let what = spot ?? return .None
+    // A second click on the row you're on opens it.
+    let again = match what {
+        .PickKill(i) => s.pane == slayer.state.Pane.Kills && s.kill == i,
+        .PickPlace(i) => s.pane == slayer.state.Pane.Places && s.place == i,
+        _ => false,
+    }
+    slayer.act.act(mut s, if again { .Enter } else { what })
+}
+
+priv fn wheel(mut s: slayer.state.State, h: slayer.draw.Hits, x: i64, y: i64, by: i64) -> Option<slayer.open.Editor> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, slayer.sql.Lib, slayer.zstd.Zstd
+} {
+    if s.overlay is .Some(.Settings(_)) { return .None }
+    if s.overlay.is_none() && h.pane(x, y) is .Some(p) { s.pane = p }
+    slayer.act.act(mut s, .Scroll(by))
+}
+
+/// Lets old things go: the splash and messages.
+pub fn tidy(mut s: slayer.state.State) {
+    if s.toast is .Some(t) && s.since(t.1) > 6.0 { s.toast = .None }
+    if s.splash is .Some(when) && s.job.is_none() && (!s.cfg.set.motion || s.since(when) > 2.6) {
+        s.splash = .None
+        s.swing()
+    }
+}

@@ -1,0 +1,219 @@
+/// The part of SQLite this program needs, called directly.
+namespace slayer.sql
+
+/// Handles are plain addresses here and never leave this file.
+pub shareable extern service Lib {
+    fn open(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn busy(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn prepare(db: u64, @ptr sql: [u8], n: i32, mut st: u64, mut tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(st: u64) -> i32 = "sqlite3_step"
+    fn finalize(st: u64) -> i32 = "sqlite3_finalize"
+    fn columns(st: u64) -> i32 = "sqlite3_column_count"
+    fn col_type(st: u64, i: i32) -> i32 = "sqlite3_column_type"
+    fn col_int(st: u64, i: i32) -> i64 = "sqlite3_column_int64"
+    fn col_real(st: u64, i: i32) -> f64 = "sqlite3_column_double"
+    fn col_text(st: u64, i: i32) -> u64 = "sqlite3_column_text"
+    fn col_blob(st: u64, i: i32) -> u64 = "sqlite3_column_blob"
+    fn col_len(st: u64, i: i32) -> i32 = "sqlite3_column_bytes"
+    fn bind_null(st: u64, i: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int(st: u64, i: i32, v: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_real(st: u64, i: i32, v: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_text(st: u64, i: i32, @ptr v: [u8], n: i32, free: i64) -> i32 = "sqlite3_bind_text"
+    fn bind_blob(st: u64, i: i32, @ptr v: [u8], n: i32, free: i64) -> i32 = "sqlite3_bind_blob"
+    fn message(db: u64) -> u64 = "sqlite3_errmsg"
+    fn code(db: u64) -> i32 = "sqlite3_extended_errcode"
+    fn describe(code: i32) -> u64 = "sqlite3_errstr"
+    fn offset(db: u64) -> i32 = "sqlite3_error_offset"
+    fn copy(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn length(s: u64) -> u64 = "strlen"
+}
+
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+/// Tells SQLite to make its own copy of what's bound.
+priv const COPY: i64 = -1
+
+pub enum Val {
+    Null
+    Int(i64)
+    Real(f64)
+    Text(Vec<u8>)
+    Blob(Vec<u8>)
+}
+
+@derive(Copy)
+pub enum Mode { Read, Write, Create }
+
+pub linear struct Db { priv at: u64 }
+
+pub linear struct Query { priv db: u64, priv st: u64 }
+
+priv fn grab(from: u64, n: u64) -> Vec<u8> needs { Lib } {
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if n > 0 { let _ = Lib.copy(mut out, from, n) }
+    out
+}
+
+/// Text that a C function points at.
+pub fn c_text(from: u64) -> str needs { Lib } {
+    if from == 0 { "" } else { std.text.from_utf8_lossy(grab(from, Lib.length(from))) }
+}
+
+priv fn fault(db: u64, code: i32) -> slayer.Fault needs { Lib } {
+    slayer.Fault { text: "${c_text(Lib.message(db))}: Error code $code: ${c_text(Lib.describe(code))}" }
+}
+
+priv fn with_nul(s: str) -> Vec<u8> {
+    let v = slayer.ascii.owned(s)
+    v.push(0)
+    v
+}
+
+pub fn Db.open(path: str, mode: Mode) -> Db needs { Lib } fails { slayer.Fault } {
+    // No mutex, because a connection stays on one thread, and detailed error codes.
+    let flags: i32 = 0x02008000 | match mode {
+        .Read => 1,
+        .Write => 2,
+        .Create => 0x46,
+    }
+    let db: u64 = 0
+    let rc = Lib.open(with_nul(path), mut db, flags, 0)
+    if rc != 0 {
+        let f = if db == 0 { slayer.Fault { text: "$path: Error code $rc: ${c_text(Lib.describe(rc))}" } } else { fault(db, rc) }
+        if db != 0 && rc & 255 == 14 {
+            f = slayer.Fault { text: "${c_text(Lib.message(db))}: $path: Error code $rc: ${c_text(Lib.describe(rc))}" }
+        }
+        if db != 0 { let _ = Lib.close(db) }
+        fail f
+    }
+    let _ = Lib.busy(db, 4000)
+    Db { at: db }
+}
+
+pub fn Db.close(move d: Db) needs { Lib } {
+    let Db { at } = move d
+    let _ = Lib.close(at)
+}
+
+/// Gets one statement ready. Close it with `Query.end`.
+pub fn Db.query(d: Db, sql: str, values: Vec<Val>) -> Query needs { Lib } fails { slayer.Fault } {
+    let st: u64 = 0
+    let tail: u64 = 0
+    let rc = Lib.prepare(d.at, slayer.ascii.owned(sql), sql.len().to_i32(), mut st, mut tail)
+    if rc != 0 {
+        let at = Lib.offset(d.at)
+        if rc & 255 == 1 && at >= 0 {
+            fail slayer.Fault {
+                text: "${c_text(Lib.message(d.at))} in $sql at offset $at: Error code $rc: ${c_text(Lib.describe(rc))}",
+            }
+        }
+        fail fault(d.at, rc)
+    }
+    for i in 0..values.len() {
+        let n = (i + 1).to_i32()
+        let bound = match values[i] {
+            .Null => Lib.bind_null(st, n),
+            .Int(v) => Lib.bind_int(st, n, v),
+            .Real(v) => Lib.bind_real(st, n, v),
+            // An empty list may have no address, which would mean NULL.
+            .Text(v) => if v.is_empty() { Lib.bind_text(st, n, "-", 0, COPY) } else { Lib.bind_text(st, n, v, v.len().to_i32(), COPY) },
+            .Blob(v) => if v.is_empty() { Lib.bind_blob(st, n, "-", 0, COPY) } else { Lib.bind_blob(st, n, v, v.len().to_i32(), COPY) },
+        }
+        if bound != 0 {
+            let f = fault(d.at, bound)
+            let _ = Lib.finalize(st)
+            fail f
+        }
+    }
+    Query { db: d.at, st }
+}
+
+pub fn Query.end(move q: Query) needs { Lib } {
+    let Query { db: _, st } = move q
+    let _ = Lib.finalize(st)
+}
+
+/// Moves to the next row. False when there are no more.
+pub fn Query.next(q: Query) -> bool needs { Lib } fails { slayer.Fault } {
+    let rc = Lib.step(q.st)
+    if rc == ROW { return true }
+    if rc != DONE { fail fault(q.db, rc) }
+    false
+}
+
+pub fn Query.int(q: Query, i: u64) -> i64 needs { Lib } { Lib.col_int(q.st, i.to_i32()) }
+
+pub fn Query.is_null(q: Query, i: u64) -> bool needs { Lib } { Lib.col_type(q.st, i.to_i32()) == 5 }
+
+pub fn Query.text(q: Query, i: u64) -> str needs { Lib } {
+    let at = Lib.col_text(q.st, i.to_i32())
+    if at == 0 { return "" }
+    std.text.from_utf8_lossy(grab(at, Lib.col_len(q.st, i.to_i32()).to_u64()))
+}
+
+pub fn Query.val(q: Query, i: u64) -> Val needs { Lib } {
+    let n = i.to_i32()
+    match Lib.col_type(q.st, n) {
+        1 => .Int(Lib.col_int(q.st, n)),
+        2 => .Real(Lib.col_real(q.st, n)),
+        3 => {
+            let at = Lib.col_text(q.st, n)
+            .Text(grab(at, Lib.col_len(q.st, n).to_u64()))
+        }
+        4 => {
+            let at = Lib.col_blob(q.st, n)
+            .Blob(grab(at, Lib.col_len(q.st, n).to_u64()))
+        }
+        _ => .Null,
+    }
+}
+
+/// The bytes of a text or binary cell and whether it's text. Nothing for numbers, NULLs and cells under `least` bytes.
+pub fn Query.bytes(q: Query, i: u64, least: u64) -> Option<(Vec<u8>, bool)> needs { Lib } {
+    let n = i.to_i32()
+    let kind = Lib.col_type(q.st, n)
+    if kind != 3 && kind != 4 { return .None }
+    let at = if kind == 3 { Lib.col_text(q.st, n) } else { Lib.col_blob(q.st, n) }
+    let len = Lib.col_len(q.st, n).to_u64()
+    if len < least { return .None }
+    .Some((grab(at, len), kind == 3))
+}
+
+/// Runs one statement to its end.
+pub fn Db.run(d: Db, sql: str, values: Vec<Val>) needs { Lib } fails { slayer.Fault } {
+    let q = d.query(sql, values)?
+    defer Query.end(move q)
+    while q.next()? {}
+}
+
+/// Runs a whole script, one statement after the other.
+pub fn Db.script(d: Db, sql: str) needs { Lib } fails { slayer.Fault } {
+    let text = with_nul(sql)
+    let from: u64 = 0
+    while from < sql.len() {
+        let st: u64 = 0
+        let tail: u64 = 0
+        // SQLite says where the next statement starts as an address, so it's measured by what's left.
+        let rest = slayer.ascii.owned(text.view_of()[from..])
+        let rc = Lib.prepare(d.at, rest, -1, mut st, mut tail)
+        if rc != 0 { fail fault(d.at, rc) }
+        let left = Lib.length(tail)
+        keep(rest)
+        from = sql.len() - left
+        if st == 0 { continue }
+        let q = Query { db: d.at, st }
+        defer Query.end(move q)
+        while q.next()? {}
+    }
+}
+
+priv fn keep(_v: Vec<u8>) {}
+
+/// The first column of the first row, as text.
+pub fn Db.one(d: Db, sql: str, values: Vec<Val>) -> str needs { Lib } fails { slayer.Fault } {
+    let q = d.query(sql, values)?
+    defer Query.end(move q)
+    if !q.next()? { fail slayer.Fault { text: "Query returned no rows" } }
+    q.text(0)
+}

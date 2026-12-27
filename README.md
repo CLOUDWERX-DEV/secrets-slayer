@@ -149,6 +149,18 @@ Chats that are open right now are skipped too, unless you say otherwise. The app
 * **Old Antigravity chats are encrypted** (the `.pb` ones), so it can't look in those. It tells you how many there are.
 * **Your logins are left alone.** It never touches the file or table an app signs in with.
 
+## There's a second one, in Blood
+
+I also had the whole thing written again in [Blood](https://github.com/anomalyco/blood), which is a really new language and yeah, the name fits. It's in [`blood/`](blood/). Same commands, same screens, and the files it wipes come out the same down to the byte.
+
+```sh
+cd blood
+blood build slayer.main -o slayer
+./slayer --demo
+```
+
+It's slower though, about 14 seconds for 3 GB of logs where the Rust one takes 8, and it doesn't clean secrets out of its own memory. So the releases are still the Rust one and that's the one I'd use. [The rest of the differences](blood/README.md#whats-different) are in its own readme.
+
 ## Help out
 
 Bugs, new token shapes, another app, all welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has what you need. If you found a security problem, [tell me privately](SECURITY.md).

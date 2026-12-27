@@ -1,0 +1,24 @@
+namespace slayer.judge
+
+test "stand-ins and code are not secrets" {
+    for v in [
+        "YOUR_API_KEY", "XXXXXXXX", "changeme", "$${DB_PASS}", "aaaaaaaaaa", "<token>", "null", "Argon2id",
+        "PBKDF2-SHA256", "SHA-256", "^4.21.0", "1password", "96.4, 12",
+    ] {
+        assert is_stand_in(v)
+    }
+    for v in [
+        "getPassword()", "$$PASSWORD", "config.password", "/run/secrets/db", "UserPasswordField", "models/some-model-7b",
+        "flags.3?string",
+    ] {
+        assert is_code(v)
+    }
+    for v in ["hT7!kq29zz", "Lamp42 & moth#9"] {
+        assert !is_stand_in(v) && !is_code(v) && is_distinct(v)
+    }
+}
+
+test "even splits have an exact entropy" {
+    assert entropy("aabbcdef") == 2.5
+    assert entropy("abcdefgh") == 3.0
+}

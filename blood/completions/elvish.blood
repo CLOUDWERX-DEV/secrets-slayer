@@ -1,0 +1,160 @@
+/// The tab completions for elvish.
+namespace slayer.completions
+
+pub const ELVISH: str = r#"
+use builtin;
+use str;
+
+set edit:completion:arg-completer[slayer] = {|@words|
+    fn spaces {|n|
+        builtin:repeat $n ' ' | str:join ''
+    }
+    fn cand {|text desc|
+        edit:complex-candidate $text &display=$text' '(spaces (- 14 (wcswidth $text)))$desc
+    }
+    var command = 'slayer'
+    for word $words[1..-1] {
+        if (str:has-prefix $word '-') {
+            break
+        }
+        set command = $command';'$word
+    }
+    var completions = [
+        &'slayer'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+            cand -V 'Print version'
+            cand --version 'Print version'
+            cand scan 'List the secrets in your logs. Values are never printed'
+            cand slay 'Replace the secrets in your logs with X''s'
+            cand hunt 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy'
+            cand apps 'Show the apps, or switch some on or off'
+            cand rules 'List what it looks for'
+            cand config 'Where the settings file is'
+            cand completions 'Print tab completions for your shell'
+            cand help 'Print this message or the help of the given subcommand(s)'
+        }
+        &'slayer;scan'= {
+            cand -a 'Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off'
+            cand --app 'Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off'
+            cand --least 'How sure it has to be'
+            cand -p 'List every place, not just the count'
+            cand --places 'List every place, not just the count'
+            cand --json 'Print JSON. It has no values in it either'
+            cand --check 'Exit with 1 when something is found, for scripts'
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;slay'= {
+            cand -a 'a'
+            cand --app 'app'
+            cand --least 'least'
+            cand --backup 'Copy every log to this folder first. Those copies still have the secrets in them!'
+            cand -y 'Don''t ask first'
+            cand --yes 'Don''t ask first'
+            cand -n 'Show what would happen and change nothing'
+            cand --dry-run 'Show what would happen and change nothing'
+            cand --cursed 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files'
+            cand --live 'Also change logs that are in use'
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;hunt'= {
+            cand -a 'a'
+            cand --app 'app'
+            cand --env 'Hunt every value in a .env file instead'
+            cand --backup 'Copy every log to this folder first. Those copies still have the secrets in them!'
+            cand --stdin 'Read the secret from stdin, one per line'
+            cand -y 'Don''t ask first'
+            cand --yes 'Don''t ask first'
+            cand -n 'Show what would happen and change nothing'
+            cand --dry-run 'Show what would happen and change nothing'
+            cand --cursed 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files'
+            cand --live 'Also change logs that are in use'
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;apps'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+            cand on 'on'
+            cand off 'off'
+            cand help 'Print this message or the help of the given subcommand(s)'
+        }
+        &'slayer;apps;on'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;apps;off'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;apps;help'= {
+            cand on 'on'
+            cand off 'off'
+            cand help 'Print this message or the help of the given subcommand(s)'
+        }
+        &'slayer;apps;help;on'= {
+        }
+        &'slayer;apps;help;off'= {
+        }
+        &'slayer;apps;help;help'= {
+        }
+        &'slayer;rules'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;config'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;completions'= {
+            cand --demo 'Use a pretend home full of made-up secrets, so you can try everything'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
+        &'slayer;help'= {
+            cand scan 'List the secrets in your logs. Values are never printed'
+            cand slay 'Replace the secrets in your logs with X''s'
+            cand hunt 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy'
+            cand apps 'Show the apps, or switch some on or off'
+            cand rules 'List what it looks for'
+            cand config 'Where the settings file is'
+            cand completions 'Print tab completions for your shell'
+            cand help 'Print this message or the help of the given subcommand(s)'
+        }
+        &'slayer;help;scan'= {
+        }
+        &'slayer;help;slay'= {
+        }
+        &'slayer;help;hunt'= {
+        }
+        &'slayer;help;apps'= {
+            cand on 'on'
+            cand off 'off'
+        }
+        &'slayer;help;apps;on'= {
+        }
+        &'slayer;help;apps;off'= {
+        }
+        &'slayer;help;rules'= {
+        }
+        &'slayer;help;config'= {
+        }
+        &'slayer;help;completions'= {
+        }
+        &'slayer;help;help'= {
+        }
+    ]
+    $completions[$command]
+}
+"#

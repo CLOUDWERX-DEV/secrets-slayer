@@ -1,0 +1,70 @@
+/// Writes the settings file the way it has always looked.
+namespace slayer.settings
+
+/// A string in the plainest quotes that hold it.
+priv fn string(s: str) -> str {
+    let (backslash, newline, codes) = (false, false, false)
+    let (single, double, run1, run2) = (0u64, 0u64, 0u64, 0u64)
+    for b in std.bytes.of_str(s) {
+        run1 = if b == '\'' { run1 + 1 } else { 0 }
+        run2 = if b == '"' { run2 + 1 } else { 0 }
+        single = slayer.ascii.max(single, run1)
+        double = slayer.ascii.max(double, run2)
+        if b == '\\' {
+            backslash = true
+        } else if b == '\n' {
+            newline = true
+        } else if (b < 32 && b != '\t') || b == 127 {
+            codes = true
+        }
+    }
+    if !codes && !backslash && !newline && double == 0 { return "\"${escaped(s, false)}\"" }
+    if !codes && !newline && single == 0 { return "'$s'" }
+    let start = if newline { "\n" } else { "" }
+    if !codes && !backslash && double <= 2 { return "\"\"\"$start${escaped(s, true)}\"\"\"" }
+    if !codes && single <= 2 { return "'''$start$s'''" }
+    if newline { "\"\"\"$start${escaped(s, true)}\"\"\"" } else { "\"${escaped(s, false)}\"" }
+}
+
+priv fn escaped(s: str, long: bool) -> str {
+    let out: Vec<u8> = []
+    let run: u64 = 0
+    for b in std.bytes.of_str(s) {
+        run = if b == '"' { run + 1 } else { 0 }
+        let code = match b {
+            8 => "\\b",
+            9 => "\\t",
+            10 => if long { "" } else { "\\n" },
+            12 => "\\f",
+            13 => "\\r",
+            '\\' => "\\\\",
+            '"' => if !long || run > 2 { "\\\"" } else { "" },
+            _ => "",
+        }
+        if !code.is_empty() {
+            for c in std.bytes.of_str(code) { out.push(c) }
+            run = 0
+        } else if (b < 32 && b != '\n') || b == 127 {
+            slayer.jsonstr.push_u16(mut out, b.to_u32())
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn list(v: Vec<str>) -> str {
+    if v.is_empty() { return "[]" }
+    if v.len() == 1 { return "[${string(v[0])}]" }
+    let out = "[\n"
+    for x in v { out.push("    ${string(x)},\n") }
+    "$out]"
+}
+
+pub fn written(s: Settings) -> str {
+    let out = "off = ${list(s.off)}\ngore = ${s.gore}\nmotion = ${s.motion}\neditor = ${string(s.editor)}\n"
+    out.push("ignored = ${list(s.ignored)}\nsalt = ${string(s.salt)}\nbody_count = ${s.body_count}\n")
+    for a in s.apps { out.push("\n[[app]]\nname = ${string(a.name)}\npaths = ${list(a.paths)}\n") }
+    for r in s.rules { out.push("\n[[rule]]\nname = ${string(r.name)}\npattern = ${string(r.pattern)}\n") }
+    out
+}

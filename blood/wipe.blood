@@ -1,0 +1,258 @@
+/// Turns chosen findings into X's, then goes back and proves they're gone.
+namespace slayer.wipe
+
+pub const LIVE: str = "its chat is open or was used in the last two minutes"
+
+pub shareable extern service Mode { fn chmod(@ptr path: [u8], mode: u32) -> i32 = "chmod" }
+
+pub struct Options {
+    /// Also mask hits that could stop an app from continuing a chat.
+    pub cursed: bool = false
+    /// Also touch logs that are in use.
+    pub live: bool = false
+    /// Copy every log here first. The copies still hold the secrets.
+    pub backup: Option<str> = .None
+    /// Places to leave alone, made with `spare`.
+    pub spare: std.Set<u64>
+}
+
+/// One place of one finding, as a number.
+pub fn spare(finding: u64, place: u64) -> u64 { finding << 32 | place }
+
+/// One stretch of bytes to mask.
+pub struct Mark {
+    pub offset: u64
+    pub len: u64
+    pub secret: slayer.Secret
+}
+
+/// A mark that had to stay, by its number, and why.
+pub struct Stay { pub mark: u64, pub why: str }
+
+pub struct Skipped {
+    pub finding: u64
+    pub path: str
+    pub line: u64
+    pub why: str
+}
+
+pub struct Outcome {
+    /// Copies masked, for each finding by its number.
+    pub wiped: Vec<u64>
+    pub skipped: Vec<Skipped> = []
+    pub notes: Vec<str> = []
+    pub files: u64 = 0
+    /// Copies the check afterwards still found, other than the skipped ones.
+    pub survivors: u64 = 0
+}
+
+pub fn Outcome.total(o: Outcome) -> u64 {
+    let n: u64 = 0
+    for w in o.wiped { n += w }
+    n
+}
+
+/// X's, exactly as long as what was there. Real line ends stay, so lines keep their numbers.
+pub fn blank(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    for b in v { out.push(if b == '\n' || b == '\r' { b } else { 'X' }) }
+    out
+}
+
+pub fn still_there(secret: slayer.Secret, now: [u8]) -> bool {
+    if slayer.ascii.same(now, secret.bytes()) || slayer.ascii.same(slayer.escape.canonical(now, true), secret.bytes()) { return true }
+    for s in slayer.escape.spellings(secret.bytes()) {
+        if slayer.ascii.same(s, now) { return true }
+    }
+    false
+}
+
+/// A copy that's going to be masked.
+priv struct Target { finding: u64, place: slayer.Place, secret: slayer.Secret }
+
+/// Gives a file its permissions back.
+pub fn set_mode(path: str, mode: u32) needs { Mode } {
+    let p = slayer.ascii.owned(path)
+    p.push(0)
+    let _ = Mode.chmod(p, mode)
+}
+
+priv fn four(n: u64) -> str {
+    let s = "$n"
+    "${std.text.repeat("0", slayer.ascii.less(4, s.len()))}$s"
+}
+
+priv fn save_copy(dir: str, s: slayer.apps.Source, n: u64) needs { std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd, Mode } fails { slayer.Fault } {
+    let to = slayer.path.join(dir, "${four(n)}-${slayer.path.name(s.path)}")
+    if s.kind == .Sqlite {
+        let db = slayer.sql.Db.open(s.path, .Read)?
+        defer slayer.sql.Db.close(move db)
+        db.run("VACUUM INTO ?1", [slayer.sql.Val.Text(slayer.ascii.owned(to))])?
+        return
+    }
+    try {
+        let _ = std.sys.Fs.copy_file(s.path, to)?
+        set_mode(to, std.sys.Fs.stat(s.path)?.mode.to_u32() & 0o7777)
+    } catch { e => fail slayer.io_fault(e) }
+}
+
+/// Masks every copy of the chosen findings. `tick` is called with the finding whose copies in one log are done.
+pub fn wipe(
+    report: slayer.Report,
+    chosen: Vec<u64>,
+    opts: Options,
+    tick: u64 -> () from { tick },
+) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, Mode } fails { slayer.Fault } {
+    let out = Outcome { wiped: Vec.filled(report.findings.len(), 0) }
+    let live = slayer.live.Live.now()
+    let by: Vec<Vec<Target>> = []
+    for _ in report.sources { by.push([]) }
+    for finding in chosen {
+        let f: view slayer.Finding = report.findings[finding]
+        for i in 0..f.places.len() {
+            if opts.spare.contains(spare(finding, i)) { continue }
+            by[f.places[i].source].push(Target { finding, place: f.places[i].clone(), secret: f.secret.clone() })
+        }
+    }
+    let touched: Vec<u64> = []
+    let n: u64 = 0
+    for s in 0..by.len() {
+        if by[s].is_empty() { continue }
+        let source: view slayer.apps.Source = report.sources[s]
+        let number = n
+        n += 1
+        if !opts.live && live.has(source.path) {
+            for t in by[s] { skip(mut out, t, source.path, LIVE) }
+            continue
+        }
+        let targets: Vec<Target> = []
+        for t in by[s] {
+            if t.place.cursed is .Some(why) && (!opts.cursed || why == .Keyed) {
+                skip(mut out, t, source.path, why.why())
+            } else {
+                targets.push(t.clone())
+            }
+        }
+        if targets.is_empty() { continue }
+        if opts.backup is .Some(dir) {
+            try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail slayer.io_fault(e) }
+            set_mode(dir, 0o700)
+            try { save_copy(dir, source, number)? } catch {
+                slayer.Fault { text } => fail slayer.Fault { text: "couldn't back up ${source.path}, so nothing in it was changed: $text" },
+            }
+        }
+        let note: Option<str> = .None
+        let stay: Vec<Stay> = try { one(source, mut targets, mut note)? } catch {
+            slayer.Fault { text } => {
+                let all: Vec<Stay> = []
+                for i in 0..targets.len() { all.push(Stay { mark: i, why: text.clone() }) }
+                all
+            }
+        }
+        if note is .Some(why) {
+            out.notes.push("${source.path}: old copies may linger in its free space until you close the app and run this again ($why)")
+        }
+        let stays: Vec<bool> = Vec.filled(targets.len(), false)
+        for x in stay {
+            stays[x.mark] = true
+            skip(mut out, targets[x.mark], source.path, x.why)
+        }
+        if stay.len() < targets.len() {
+            out.files += 1
+            touched.push(s)
+        }
+        for i in 0..targets.len() {
+            if stays[i] { continue }
+            out.wiped[targets[i].finding] += 1
+            tick(targets[i].finding)
+        }
+    }
+    out.survivors = survivors(report, touched, out, opts.spare)
+    out
+}
+
+priv fn skip(mut out: Outcome, t: Target, path: str, why: str) {
+    out.skipped.push(Skipped { finding: t.finding, path: path.clone(), line: t.place.line, why: why.clone() })
+}
+
+/// Masks the targets in one log. `targets` may come back in another order, which the numbers in the answer follow.
+priv fn one(
+    source: slayer.apps.Source,
+    mut targets: Vec<Target>,
+    mut note: Option<str>,
+) -> Vec<Stay> needs { std.sys.Fs, std.sys.Process, slayer.sql.Lib, slayer.zstd.Zstd, Mode } fails { slayer.Fault } {
+    if source.kind != .Sqlite {
+        let marks: Vec<Mark> = []
+        for t in targets {
+            let offset = if t.place.at is .File { offset } { offset } else { 0 }
+            marks.push(Mark { offset, len: t.place.len, secret: t.secret.clone() })
+        }
+        return slayer.wipe.text.wipe(source.path, source.kind, marks)?
+    }
+    // Ghosts go with the cleaning up, which every change to a database ends with, so they come last.
+    targets.sort_by { a, b =>
+        let (x, y) = (cell_key(a.place), cell_key(b.place))
+        let c = std.text.cmp(x, y)
+        if c is .Equal { a.place.at.offset().cmp(b.place.at.offset()) } else { c }
+    }
+    let marks: Vec<slayer.wipe.db.CellMark> = []
+    for t in targets {
+        if t.place.at is .Cell { table, column, row, offset } {
+            marks.push(slayer.wipe.db.CellMark {
+                table: table.clone(),
+                column: column.clone(),
+                row: row.clone(),
+                mark: Mark { offset, len: t.place.len, secret: t.secret.clone() },
+            })
+        }
+    }
+    let stay = slayer.wipe.db.wipe(source.path, marks, mut note)?
+    if note is .Some(why) {
+        for i in marks.len()..targets.len() { stay.push(Stay { mark: i, why: why.clone() }) }
+    }
+    stay
+}
+
+priv fn cell_key(p: slayer.Place) -> str {
+    if p.at is .Cell { table, column, row, .. } { "$table\0$column\0${row.label()}" } else { "\u{10ffff}" }
+}
+
+/// Searches the changed logs again for the values that were wiped.
+priv fn survivors(
+    report: slayer.Report,
+    touched: Vec<u64>,
+    out: Outcome,
+    spared: std.Set<u64>,
+) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let secrets: Vec<slayer.Secret> = []
+    for i in 0..out.wiped.len() {
+        let f: view slayer.Finding = report.findings[i]
+        if out.wiped[i] > 0 && f.elsewhere == 0 && slayer.scan.worth_following(f) { secrets.push(f.secret.clone()) }
+    }
+    let sources: Vec<slayer.apps.Source> = []
+    let looked: Vec<bool> = Vec.filled(report.sources.len(), false)
+    for s in touched {
+        sources.push(report.sources[s].clone())
+        looked[s] = true
+    }
+    let again = slayer.scan.scan(move sources, .None, secrets, slayer.Progress.new())
+    let found: u64 = 0
+    for f in again.findings { found += f.places.len() }
+    let expected: u64 = 0
+    for s in out.skipped {
+        if out.wiped[s.finding] == 0 || !slayer.scan.worth_following(report.findings[s.finding]) { continue }
+        for t in touched {
+            if report.sources[t].path == s.path {
+                expected += 1
+                break
+            }
+        }
+    }
+    for i in 0..report.findings.len() {
+        if out.wiped[i] == 0 { continue }
+        for p in 0..report.findings[i].places.len() {
+            if spared.contains(spare(i, p)) && looked[report.findings[i].places[p].source] { expected += 1 }
+        }
+    }
+    slayer.ascii.less(found, expected)
+}

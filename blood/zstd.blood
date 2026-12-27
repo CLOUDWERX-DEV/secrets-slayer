@@ -1,0 +1,81 @@
+/// Packs and unpacks zstd, with the library the apps themselves use, so a log comes out byte for byte as they'd write it.
+namespace slayer.zstd
+
+pub shareable extern service Zstd {
+    fn new_packer() -> u64 = "ZSTD_createCCtx"
+    fn free_packer(c: u64) -> u64 = "ZSTD_freeCCtx"
+    fn set(c: u64, what: i32, value: i32) -> u64 = "ZSTD_CCtx_setParameter"
+    fn promise(c: u64, size: u64) -> u64 = "ZSTD_CCtx_setPledgedSrcSize"
+    fn pack(c: u64, @ptr mut to: [u8], cap: u64, mut at: u64, @ptr from: [u8], n: u64, mut read: u64, end: i32) -> u64 = "ZSTD_compressStream2_simpleArgs"
+    fn new_unpacker() -> u64 = "ZSTD_createDCtx"
+    fn free_unpacker(d: u64) -> u64 = "ZSTD_freeDCtx"
+    fn unpack(d: u64, @ptr mut to: [u8], cap: u64, mut at: u64, @ptr from: [u8], n: u64, mut read: u64) -> u64 = "ZSTD_decompressStream_simpleArgs"
+    fn is_error(code: u64) -> u32 = "ZSTD_isError"
+    fn name(code: u64) -> u64 = "ZSTD_getErrorName"
+}
+
+priv const ROOM: u64 = 131072
+priv const LEVEL: i32 = 100
+
+/// A compressed log that's being read.
+pub linear struct Reader { priv at: u64, priv more: bool = false }
+
+pub fn Reader.new() -> Reader needs { Zstd } { Reader { at: Zstd.new_unpacker() } }
+
+pub fn Reader.close(move r: Reader) needs { Zstd } {
+    let Reader { at, .. } = move r
+    let _ = Zstd.free_unpacker(at)
+}
+
+/// Unpacks a piece onto the end of `out`.
+pub fn Reader.push(mut r: Reader, packed: [u8], mut out: Vec<u8>) needs { Zstd, slayer.sql.Lib } fails { slayer.Fault } {
+    let read: u64 = 0
+    let room: Vec<u8> = Vec.filled(ROOM, 0)
+    let full = false
+    while read < packed.len() || full {
+        let n: u64 = 0
+        let left = Zstd.unpack(r.at, mut room, ROOM, mut n, packed, packed.len(), mut read)
+        if Zstd.is_error(left) != 0 { fail slayer.Fault { text: slayer.sql.c_text(Zstd.name(left)) } }
+        out.append_copy(slayer.ascii.owned(room.view_of()[..n]))
+        r.more = left != 0
+        // Once a frame is over there's nothing held back, however full the room was.
+        full = n == ROOM && r.more
+    }
+}
+
+/// Call this when there's nothing left to push.
+pub fn Reader.end(r: Reader) fails { slayer.Fault } {
+    if r.more { fail slayer.Fault { text: "incomplete frame" } }
+}
+
+pub fn unpack(raw: [u8]) -> Vec<u8> needs { Zstd, slayer.sql.Lib } fails { slayer.Fault } {
+    let r = Reader.new()
+    defer Reader.close(move r)
+    let out: Vec<u8> = []
+    r.push(raw, mut out)?
+    r.end()?
+    out
+}
+
+pub fn pack(text: [u8]) -> Vec<u8> needs { Zstd } {
+    let c = Zstd.new_packer()
+    let _ = Zstd.set(c, LEVEL, 3)
+    // A short text gets its length written in front, a longer one doesn't.
+    if text.len() < ROOM { let _ = Zstd.promise(c, text.len()) }
+    let room: Vec<u8> = Vec.filled(ROOM, 0)
+    let out: Vec<u8> = []
+    for end in [0i32, 2] {
+        let from: Vec<u8> = if end == 0 { slayer.ascii.owned(text) } else { [0] }
+        let size: u64 = if end == 0 { text.len() } else { 0 }
+        let read: u64 = 0
+        while true {
+            let n: u64 = 0
+            let left = Zstd.pack(c, mut room, ROOM, mut n, from, size, mut read, end)
+            if Zstd.is_error(left) != 0 { break }
+            out.append_copy(slayer.ascii.owned(room.view_of()[..n]))
+            if (end == 0 && read == size) || (end == 2 && left == 0) { break }
+        }
+    }
+    let _ = Zstd.free_packer(c)
+    out
+}
