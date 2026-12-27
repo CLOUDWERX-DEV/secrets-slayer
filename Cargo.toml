@@ -1,6 +1,6 @@
 [package]
 name = "secrets-slayer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Hunts down passwords, API keys and tokens in your AI coding chat logs and X's them out, without breaking the logs."

@@ -1,6 +1,6 @@
 Package {
     name: "slayer"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "slayer.main"
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "toml", source: .Blood }]
     ffi: Ffi {
