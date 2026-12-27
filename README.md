@@ -32,24 +32,24 @@
 There are two of them. Same commands, same screens, same results, and the files they wipe come out the same down to the byte. One is written in Rust, the other one in [Blood](https://github.com/anomalyco/blood), which is a really new language and yeah, the name fits.
 
 <p align="center">
-  <img src="assets/poison.gif" width="930" alt="Two bottles. Rust: 0.59 seconds, 6.4 MB, battle tested. Blood: 0.67 seconds, 5.7 MB, fresh and small">
+  <img src="assets/poison.gif" width="930" alt="Two bottles. Rust: 0.54 seconds, 5.5 MB, battle tested. Blood: 0.64 seconds, 5.7 MB, fresh and wild">
 </p>
 
 | | 🦀 Rust | 🩸 Blood |
 | --- | --- | --- |
-| **Scan 3 GB of logs** | **0.59 s** | 0.67 s |
-| **Hunt one secret** | **0.24 s** | 0.26 s |
-| **Start up** | 0.9 ms | **0.7 ms** |
-| **Size of the program** | 6.4 MB | **5.7 MB** |
-| **Zipped** | **2.6 MB** | 2.8 MB |
-| **Most memory** | **198 MB** | 230 MB |
+| **Scan 3 GB of logs** | **0.54 s** | 0.64 s |
+| **Hunt one secret** | **0.23 s** | 0.24 s |
+| **Start up** | 1.8 ms | **1.3 ms** |
+| **Size of the program** | **5.5 MB** | 5.7 MB |
+| **Zipped** | **2.5 MB** | 2.7 MB |
+| **Most memory** | **200 MB** | 233 MB |
 | **Leaves secrets in its own memory** | none that I could find | none that I could find |
 | **How grown up the language is** | **very** | pre-alpha, changes all the time |
 | **Runs on** | Linux, Apple and Intel Macs | Linux, Apple Macs |
 
-**Take Rust** if you want the safe choice, the language is grown up and it's a bit faster. **Take Blood** if you want the small one and you like living a little. You can't really go wrong, they check their own work the same way.
+**Take Rust** if you want the safe choice, the language is grown up and it wins most of that table. **Take Blood** if you like living a little and want to run something made in a language that's days old. You can't really go wrong, they check their own work the same way.
 
-That's on my laptop (i9-14900HX, files already cached). [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
+That's the x86_64 Linux downloads on my laptop (i9-14900HX, files already cached). [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
 
 ## Why
 

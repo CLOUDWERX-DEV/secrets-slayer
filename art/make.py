@@ -92,7 +92,7 @@ def poison():
         p.edge(title, (W - title.shape[1]) // 2, 6, CLOT); p.stamp(title, (W - title.shape[1]) // 2, 6, shine(blood(h=title.shape[0]), t * 640 - 60))
         for cx, name, liquid, big, small, tag in (
             (104, "RUST", [OXIDE, RUST, EMBER, GOLD], f"{SCAN['rust']:.2f} s", f"{N['size']['rust'] / 1e6:.1f} MB", "BATTLE TESTED"),
-            (296, "BLOOD", [CLOT, GORE, BLOOD, FRESH], f"{SCAN['blood']:.2f} s", f"{N['size']['blood'] / 1e6:.1f} MB", "FRESH AND SMALL"),
+            (296, "BLOOD", [CLOT, GORE, BLOOD, FRESH], f"{SCAN['blood']:.2f} s", f"{N['size']['blood'] / 1e6:.1f} MB", "FRESH AND WILD"),
         ):
             # The bottle: a neck, shoulders and a round belly.
             for y in range(52, 164):

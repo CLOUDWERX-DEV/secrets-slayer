@@ -33,16 +33,16 @@ The help texts and the shell completions (`help.blood` and `completions/`) are j
 
 ## What's different
 
-Same 3 GB of logs, exactly the same finds, on my laptop (i9-14900HX, files already cached):
+Same 3 GB of logs, exactly the same finds, the x86_64 Linux downloads on my laptop (i9-14900HX, files already cached):
 
 | | Rust | Blood |
 | --- | --- | --- |
-| Scan 3 GB | **0.59 s** | 0.67 s |
-| Hunt one secret | **0.24 s** | 0.26 s |
-| Start up | 0.9 ms | **0.7 ms** |
-| Size of the program | 6.4 MB | **5.7 MB** |
-| Zipped | **2.6 MB** | 2.8 MB |
-| Most memory | **198 MB** | 230 MB |
+| Scan 3 GB | **0.54 s** | 0.64 s |
+| Hunt one secret | **0.23 s** | 0.24 s |
+| Start up | 1.8 ms | **1.3 ms** |
+| Size of the program | **5.5 MB** | 5.7 MB |
+| Zipped | **2.5 MB** | 2.7 MB |
+| Most memory | **200 MB** | 233 MB |
 
 `scripts/bench.py` measures all of that, try it on yours.
 
