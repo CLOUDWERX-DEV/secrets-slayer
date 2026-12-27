@@ -1,24 +1,25 @@
-/// Finds all keywords at once, in either case. It looks at 32 letters at a time for ones that could start a keyword, and
-/// only looks closer at those.
-namespace slayer.keywords
+/// Finds a lot of words at once. It looks at 32 letters at a time for ones that could start a word, and only looks closer at
+/// those.
+namespace slayer.teddy
 
 priv const NONE: u32 = 4294967295
 priv const SPOTS: u64 = 4096
 /// How many places are looked at before looking closer.
 priv const BLOCK: u64 = 1024
 
-pub struct Keywords {
-    /// For the first three letters of a keyword: which groups of keywords have a letter with these low and high bits there.
+pub struct Teddy {
+    /// For the first three letters of a word: which groups of words have a letter with these low and high bits there.
     /// There are sixteen groups, eight in each half. A table is in here twice, because 32 letters are looked up at once.
     priv low: [[u8; 32]; 6]
     priv high: [[u8; 32]; 6]
-    /// The keywords by their first three letters.
+    /// The words by their first three letters, big and small ones together.
     priv first: Vec<u32>
     priv more: Vec<u32>
     priv words: Vec<Vec<u8>>
+    priv exact: bool
 }
 
-/// Where a keyword is listed, by three letters. Big and small ones get the same place.
+/// Where a word is listed, by three letters. Big and small ones get the same place.
 @inline(always) @overflow(wrap) priv fn spot(a: u8, b: u8, c: u8) -> u64 {
     let x = (a.to_u32() | b.to_u32() << 8 | c.to_u32() << 16) | 0x202020
     ((x * 2654435761) >> 20).to_u64()
@@ -67,7 +68,7 @@ priv fn Bits.cost(b: Bits, w: Vec<f32>) -> f32 {
     all
 }
 
-/// Splits the first three letters of all keywords into groups, so that as little other text as possible looks like one of
+/// Splits the first three letters of all words into groups, so that as little other text as possible looks like one of
 /// them. A group can't tell which low bits go with which high bits, so what's in it should be alike.
 priv fn groups(starts: Vec<[u8; 3]>) -> Vec<Vec<[u8; 3]>> {
     let w = weights()
@@ -102,9 +103,10 @@ priv fn groups(starts: Vec<[u8; 3]>) -> Vec<Vec<[u8; 3]>> {
 
 priv fn number(s: [u8; 3]) -> u32 { s[0].to_u32() << 16 | s[1].to_u32() << 8 | s[2].to_u32() }
 
-/// The words have to be lowercase and at least three letters long.
-pub fn Keywords.new(words: Vec<Vec<u8>>) -> Keywords {
-    let k = Keywords {
+/// The words have to be at least three letters long. Without `exact` they also have to be lowercase, and count in either case.
+pub fn Teddy.new(words: Vec<Vec<u8>>, exact: bool) -> Teddy {
+    let k = Teddy {
+        exact,
         low: [[0; 32]; 6], high: [[0; 32]; 6], first: Vec.filled(SPOTS, NONE), more: Vec.filled(words.len(), NONE), words: words.clone(),
     }
     let starts: Vec<[u8; 3]> = []
@@ -137,7 +139,7 @@ pub fn Keywords.new(words: Vec<Vec<u8>>) -> Keywords {
 }
 
 /// Writes down which places in `buf` from `at` on look right, up to a block of them. Returns how many, and how far it got.
-@overflow(wrap) priv fn Keywords.look(k: Keywords, buf: [u8], at: u64, mut found: Vec<u32>) -> (u64, u64) {
+@overflow(wrap) priv fn Teddy.look(k: Teddy, buf: [u8], at: u64, mut found: Vec<u32>) -> (u64, u64) {
     let l0 = std.simd.u8x32.from_array(k.low[0])
     let l1 = std.simd.u8x32.from_array(k.low[1])
     let l2 = std.simd.u8x32.from_array(k.low[2])
@@ -184,7 +186,7 @@ pub fn Keywords.new(words: Vec<Vec<u8>>) -> Keywords {
 pub fn scratch() -> Vec<u32> { Vec.filled(BLOCK + 4, 0) }
 
 /// Every match, also the ones inside others: by where they end, the longest first.
-pub fn Keywords.each(k: Keywords, buf: [u8], mut found: Vec<u32>, sink: slayer.aho.Found -> () from { sink }) {
+pub fn Teddy.each(k: Teddy, buf: [u8], mut found: Vec<u32>, sink: slayer.aho.Found -> () from { sink }) {
     if buf.len() < 3 { return }
     let end = buf.len() - 2
     // Matches that are found but not told yet, because a shorter one that ends sooner may follow.
@@ -203,13 +205,13 @@ pub fn Keywords.each(k: Keywords, buf: [u8], mut found: Vec<u32>, sink: slayer.a
     for h in held { sink(h) }
 }
 
-@inline(always) priv fn Keywords.closer(k: Keywords, buf: [u8], i: u64, mut held: Vec<slayer.aho.Found>, sink: slayer.aho.Found -> () from { sink }) {
+@inline(always) priv fn Teddy.closer(k: Teddy, buf: [u8], i: u64, mut held: Vec<slayer.aho.Found>, sink: slayer.aho.Found -> () from { sink }) {
     let w = k.first[spot(buf[i], buf[i + 1], buf[i + 2])]
     if w == NONE { return }
     if !held.is_empty() { tell(mut held, i + 3, sink) }
     while w != NONE {
         let word: view Vec<u8> = k.words[w.to_u64()]
-        if i + word.len() <= buf.len() && is_same(buf[i..i + word.len()], word.view_of()) {
+        if i + word.len() <= buf.len() && is_same(buf[i..i + word.len()], word.view_of(), k.exact) {
             let m = slayer.aho.Found { word: w.to_u64(), start: i, end: i + word.len() }
             let to: u64 = 0
             while to < held.len() && comes_first(held[to], m) { to += 1 }
@@ -219,9 +221,9 @@ pub fn Keywords.each(k: Keywords, buf: [u8], mut found: Vec<u32>, sink: slayer.a
     }
 }
 
-priv fn is_same(text: [u8], word: [u8]) -> bool {
+priv fn is_same(text: [u8], word: [u8], exact: bool) -> bool {
     for i in 0..word.len() {
-        if text[i] != word[i] && slayer.ascii.to_lower(text[i]) != word[i] { return false }
+        if text[i] != word[i] && (exact || slayer.ascii.to_lower(text[i]) != word[i]) { return false }
     }
     true
 }

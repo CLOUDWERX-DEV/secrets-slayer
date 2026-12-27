@@ -2,11 +2,11 @@
 
 mod guess;
 pub mod judge;
-mod keywords;
 mod quick;
 mod tokens;
 
 use crate::escape::{word_edge_after, word_edge_before};
+use crate::teddy::Teddy;
 use anyhow::{Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,7 @@ pub struct CustomRule {
 
 pub struct Rules {
     pub list: Vec<Rule>,
-    keywords: keywords::Keywords,
+    keywords: Teddy,
     /// Which rule each keyword belongs to. None is the guesswork.
     owner: Vec<Option<usize>>,
     custom: Vec<usize>,
@@ -117,7 +117,7 @@ impl Rules {
             let name: &'static str = Box::leak(c.name.clone().into_boxed_str());
             list.push(Rule { id: name, name, confidence: Confidence::Sure, prefix: 0, revoke: "", pattern: Pattern::Own(pattern) });
         }
-        Ok(Rules { list, keywords: keywords::Keywords::new(&words), owner, custom: own })
+        Ok(Rules { list, keywords: Teddy::new(&words, false), owner, custom: own })
     }
 
     pub fn get(&self, id: &str) -> Option<&Rule> {

@@ -116,7 +116,7 @@ or with [Blood](https://github.com/anomalyco/blood) 0.0.24:
 git clone https://github.com/CLOUDWERX-DEV/secrets-slayer
 cd secrets-slayer/blood
 blood pkg fetch
-blood build slayer.main -o slayer
+blood build slayer.main --lto full -o slayer
 ```
 
 Windows isn't tested. It might work, I honestly don't know.

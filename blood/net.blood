@@ -1,0 +1,63 @@
+/// Looks for all known values at once.
+namespace slayer.net
+
+/// Values this long are worth jumping for. One shorter one would make all jumps short, so those are looked for on their own.
+priv const LONG: u64 = 16
+
+pub struct Net {
+    priv long: Option<slayer.skip.Skipper>
+    priv short: Option<slayer.teddy.Teddy>
+    /// Which word each of them has, by number.
+    priv longs: Vec<u64>
+    priv shorts: Vec<u64>
+    /// For values that are too short for either.
+    priv thorough: Option<slayer.aho.Finder>
+}
+
+pub fn Net.new(words: Vec<Vec<u8>>) -> Net {
+    let (longs, shorts): (Vec<u64>, Vec<u64>) = ([], [])
+    let (long, short): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    let tiny = false
+    for i in 0..words.len() {
+        if words[i].len() < 4 { tiny = true }
+        if words[i].len() >= LONG {
+            longs.push(i)
+            long.push(words[i].clone())
+        } else {
+            shorts.push(i)
+            short.push(words[i].clone())
+        }
+    }
+    if tiny { return Net { long: .None, short: .None, longs, shorts, thorough: .Some(slayer.aho.Finder.new(words, false)) } }
+    Net {
+        long: if long.is_empty() { .None } else { slayer.skip.Skipper.new(long) },
+        short: if short.is_empty() { .None } else { .Some(slayer.teddy.Teddy.new(short, true)) },
+        longs, shorts, thorough: .None,
+    }
+}
+
+/// The matches from left to right, of the ones that start at the same place the longest, and none inside another. `found` is
+/// something to write on, from `slayer.teddy.scratch`.
+pub fn Net.find(n: Net, buf: [u8], mut found: Vec<u32>) -> Vec<slayer.aho.Found> {
+    let all: Vec<slayer.aho.Found> = []
+    if n.thorough is .Some(f) {
+        let from: u64 = 0
+        while f.next(buf, from) is .Some(m) {
+            all.push(m)
+            from = m.end
+        }
+        return all
+    }
+    if n.long is .Some(s) { s.each(buf) { m => all.push(slayer.aho.Found { word: n.longs[m.word], start: m.start, end: m.end }) } }
+    if n.short is .Some(t) { t.each(buf, mut found) { m => all.push(slayer.aho.Found { word: n.shorts[m.word], start: m.start, end: m.end }) } }
+    if all.is_empty() { return all }
+    all.sort_by { a, b => if a.start != b.start { a.start.cmp(b.start) } else if a.end != b.end { b.end.cmp(a.end) } else { a.word.cmp(b.word) } }
+    let end: u64 = 0
+    let out: Vec<slayer.aho.Found> = []
+    for m in all {
+        if m.start < end { continue }
+        end = m.end
+        out.push(m)
+    }
+    out
+}

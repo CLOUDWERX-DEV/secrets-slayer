@@ -56,27 +56,46 @@ test "addresses without a login are left out and none with one" {
     assert some > 100
 }
 
-test "the quick finders find the same words as the thorough one" {
+test "known values are found like the thorough way does" {
     let dice = slayer.gore.Dice.new(77)
-    let few: Vec<str> = ["a", "b", "ab", "ba", "abc", "x"]
-    let more: Vec<str> = ["a", "b", "ab", "ba", "abc", "x", "A", "B", "aB", " ", "xx"]
-    let jumps: u64 = 0
-    for _ in 0..3000u64 {
+    let letters: Vec<str> = ["a", "b", "x", "B"]
+    let more: Vec<str> = ["a", "b", "x", "B", " "]
+    let scratch = slayer.teddy.scratch()
+    let seen: u64 = 0
+    for round in 0..4000u64 {
+        // Short ones, long ones, and both.
+        let sizes: [(u64, u64); 4] = [(4, 5), (16, 9), (4, 20), (30, 20)]
+        let (least, extra) = sizes[round % 4]
         let words: Vec<Vec<u8>> = []
-        for _ in 0..(dice.roll() * 9.0).to_u64() + 1 { words.push(slayer.ascii.owned(std.bytes.of_str(nonsense(mut dice, few, 9)))) }
-        let text = std.bytes.of_str(nonsense(mut dice, more, 90))
-        let .Some(s) = slayer.skip.Skipper.new(words) else { continue }
-        let f = slayer.aho.Finder.new(words, false)
-        let from: u64 = 0
-        while f.next(text, from) is .Some(m) {
-            let n = s.next(text, from) ?? slayer.aho.Found { word: 9999, start: 0, end: 0 }
-            assert n.word == m.word && n.start == m.start && n.end == m.end
-            from = m.end
-            jumps += 1
+        for _ in 0..(dice.roll() * 9.0).to_u64() + 1 {
+            let w = ""
+            for _ in 0..least + (dice.roll() * extra.to_f32()).to_u64() { w.push(letters[(dice.roll() * 4.0).to_u64()]) }
+            words.push(slayer.ascii.owned(std.bytes.of_str(w)))
         }
-        assert s.next(text, from).is_none()
+        // Some that are inside others.
+        for i in 0..words.len() {
+            let from = (dice.roll() * (words[i].len() - 3).to_f32()).to_u64()
+            words.push(slayer.ascii.owned(words[i].view_of()[from..]))
+        }
+        let text: Vec<u8> = []
+        while text.len() < 600 {
+            if dice.roll() < 0.3 {
+                for b in words[(dice.roll() * words.len().to_f32()).to_u64()] { text.push(b) }
+            } else {
+                for b in std.bytes.of_str(more[(dice.roll() * 5.0).to_u64()]) { text.push(b) }
+            }
+        }
+        let (mine, book) = (slayer.net.Net.new(words), slayer.aho.Finder.new(words, false))
+        let from: u64 = 0
+        for m in mine.find(text, mut scratch) {
+            let n = book.next(text, from) ?? slayer.aho.Found { word: 0, start: 0, end: 0 }
+            assert n.start == m.start && n.end == m.end && slayer.ascii.same(words[n.word], words[m.word])
+            from = m.end
+            seen += 1
+        }
+        assert book.next(text, from).is_none()
     }
-    assert jumps > 300
+    assert seen > 5000
 }
 
 test "the keywords are found like the thorough way does, in the same order" {
@@ -89,9 +108,9 @@ test "the keywords are found like the thorough way does, in the same order" {
         "pass", "PASS", "word", "s", "://", "re_", "Re_", "x", " ", "pw", " pw ", "cio", "tok", "en", "_", "-", "\u{7f}", "@", "é", "zzzzzzzzzzzzzzzz",
         "${std.text.repeat("long ", 200)}",
     ]
-    let (mine, book) = (slayer.keywords.Keywords.new(words), slayer.aho.Finder.new(words, true))
+    let (mine, book) = (slayer.teddy.Teddy.new(words, false), slayer.aho.Finder.new(words, true))
     let seen: u64 = 0
-    let scratch = slayer.keywords.scratch()
+    let scratch = slayer.teddy.scratch()
     for _ in 0..20000u64 {
         let text = std.bytes.of_str(nonsense(mut dice, pieces, 40))
         let a = ""

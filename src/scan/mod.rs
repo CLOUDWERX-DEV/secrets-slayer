@@ -1,6 +1,7 @@
 //! Goes through the logs twice: once to find out what the secrets are, once to find every copy of each of them, also
 //! where nothing around it gives it away.
 
+mod net;
 mod skip;
 pub mod sqlite;
 pub mod text;
@@ -11,9 +12,8 @@ use crate::escape::{canonical, spellings, word_edge_after, word_edge_before};
 use crate::json;
 use crate::rules::{Confidence, Hit, Rules, judge};
 use crate::secret::Secret;
-use aho_corasick::{AhoCorasick, MatchKind};
 use anyhow::Result;
-use skip::{Found, Skipper};
+use net::Net;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -291,37 +291,6 @@ fn gather(raws: Vec<Raw>, rules: Option<&Rules>, known: &[Secret]) -> Vec<Findin
 /// Whether finding this text somewhere else means it's the same secret, and not just the same word.
 pub fn worth_following(f: &Finding) -> bool {
     f.rule == HUNTED || judge::is_distinct(f.secret.bytes()) || (f.confidence == Confidence::Sure && f.secret.len() >= 12)
-}
-
-/// Looks for all known values at once, the leftmost and longest first.
-enum Net {
-    Quick(Skipper),
-    /// For values that are too short to skip over anything.
-    Thorough(AhoCorasick),
-}
-
-impl Net {
-    fn new(words: &[Vec<u8>]) -> Option<Net> {
-        Skipper::new(words)
-            .map(Net::Quick)
-            .or_else(|| AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(words).ok().map(Net::Thorough))
-    }
-
-    fn find<'a>(&'a self, buf: &'a [u8]) -> impl Iterator<Item = Found> + 'a {
-        let mut from = 0;
-        std::iter::from_fn(move || {
-            let m = match self {
-                Net::Quick(s) => s.next(buf, from)?,
-                Net::Thorough(ac) => ac.find(aho_corasick::Input::new(buf).range(from..)).map(|m| Found {
-                    word: m.pattern().as_usize(),
-                    start: m.start(),
-                    end: m.end(),
-                })?,
-            };
-            from = m.end;
-            Some(m)
-        })
-    }
 }
 
 /// Finds every spelling of every known value in every source.

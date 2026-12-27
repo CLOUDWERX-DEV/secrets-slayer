@@ -1,20 +1,21 @@
-//! Finds all keywords at once, in either case. It looks at 32 letters at a time for ones that could start a keyword, and
-//! only looks closer at those.
+//! Finds a lot of words at once. It looks at 32 letters at a time for ones that could start a word, and only looks closer at
+//! those.
 
 const NONE: u16 = u16::MAX;
 const SPOTS: usize = 4096;
 /// How many places are looked at before looking closer.
 const BLOCK: usize = 1024;
 
-pub struct Keywords {
-    /// For the first three letters of a keyword: which groups of keywords have a letter with these low and high bits there.
+pub struct Teddy {
+    /// For the first three letters of a word: which groups of words have a letter with these low and high bits there.
     /// There are sixteen groups, eight in each half.
     low: [[[u8; 16]; 3]; 2],
     high: [[[u8; 16]; 3]; 2],
-    /// The keywords by their first three letters.
+    /// The words by their first three letters, big and small ones together.
     first: Vec<u16>,
     more: Vec<u16>,
     words: Vec<Vec<u8>>,
+    exact: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +25,7 @@ pub struct Found {
     pub end: usize,
 }
 
-/// Where a keyword is listed, by three letters. Big and small ones get the same place.
+/// Where a word is listed, by three letters. Big and small ones get the same place.
 fn spot(b: &[u8]) -> usize {
     let x = (u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16) | 0x20_2020;
     (x.wrapping_mul(2654435761) >> 20) as usize
@@ -41,7 +42,7 @@ fn weights() -> [f32; 256] {
     w
 }
 
-/// Splits the first three letters of all keywords into groups, so that as little other text as possible looks like one of
+/// Splits the first three letters of all words into groups, so that as little other text as possible looks like one of
 /// them. A group can't tell which low bits go with which high bits, so what's in it should be alike.
 fn groups(starts: &[[u8; 3]]) -> Vec<Vec<[u8; 3]>> {
     let w = weights();
@@ -78,15 +79,16 @@ fn groups(starts: &[[u8; 3]]) -> Vec<Vec<[u8; 3]>> {
     all
 }
 
-impl Keywords {
-    /// The words have to be lowercase and at least three letters long.
-    pub fn new(words: &[&str]) -> Keywords {
-        let mut k = Keywords {
+impl Teddy {
+    /// They have to be at least three letters long. Without `exact` they also have to be lowercase, and count in either case.
+    pub fn new(words: &[impl AsRef<[u8]>], exact: bool) -> Teddy {
+        let mut k = Teddy {
+            exact,
             low: [[[0; 16]; 3]; 2],
             high: [[[0; 16]; 3]; 2],
             first: vec![NONE; SPOTS],
             more: vec![NONE; words.len()],
-            words: words.iter().map(|w| w.as_bytes().to_vec()).collect(),
+            words: words.iter().map(|w| w.as_ref().to_vec()).collect(),
         };
         let mut starts: Vec<[u8; 3]> = k.words.iter().map(|w| [w[0] | 32, w[1] | 32, w[2] | 32]).collect();
         starts.sort_unstable();
@@ -120,7 +122,7 @@ impl Keywords {
             let mut w = w;
             while w != NONE {
                 let word = &self.words[usize::from(w)];
-                if buf.get(i..i + word.len()).is_some_and(|b| b.eq_ignore_ascii_case(word)) {
+                if buf.get(i..i + word.len()).is_some_and(|b| if self.exact { b == word } else { b.eq_ignore_ascii_case(word) }) {
                     let m = Found { word: usize::from(w), start: i, end: i + word.len() };
                     let at = held.partition_point(|h| (h.end, h.start, h.word) < (m.end, m.start, m.word));
                     held.insert(at, m);
@@ -131,7 +133,7 @@ impl Keywords {
         tell(&mut held, usize::MAX);
     }
 
-    /// Places where a keyword could start, and the first keyword to try there. There are always three more letters.
+    /// Places where a word could start, and the first keyword to try there. There are always three more letters.
     #[inline(always)]
     fn candidates(&self, buf: &[u8], mut f: impl FnMut(usize, u16)) {
         let end = buf.len().saturating_sub(2);
@@ -239,6 +241,13 @@ impl Keywords {
     }
 }
 
+impl Drop for Teddy {
+    fn drop(&mut self) {
+        // They can be secrets.
+        zeroize::Zeroize::zeroize(&mut self.words);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,7 +283,7 @@ mod tests {
             "é",
             "zzzzzzzzzzzzzzzz",
         ];
-        let (mine, book) = (Keywords::new(&words), AhoCorasick::builder().ascii_case_insensitive(true).build(words).unwrap());
+        let (mine, book) = (Teddy::new(&words, false), AhoCorasick::builder().ascii_case_insensitive(true).build(words).unwrap());
         let mut seen = 0;
         for _ in 0..20_000 {
             let text: String = (0..roll(40)).map(|_| pieces[roll(pieces.len())]).collect();

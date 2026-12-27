@@ -110,7 +110,7 @@ priv fn guesses(t: slayer.work.Task, s: slayer.apps.Source, rules: slayer.rules.
 }
 
 /// Every spelling of every known value, and whose it is.
-priv struct Net { quick: Option<slayer.skip.Skipper>, finder: Option<slayer.aho.Finder>, owner: Vec<u64>, findings: u64 }
+priv struct Net { finder: slayer.net.Net, owner: Vec<u64>, findings: u64 }
 
 /// A short word also has to stand on its own.
 priv fn fits(buf: [u8], start: u64, end: u64) -> bool {
@@ -119,18 +119,12 @@ priv fn fits(buf: [u8], start: u64, end: u64) -> bool {
         && (!slayer.ascii.is_alnum(buf[end - 1]) || slayer.escape.word_edge_after(buf, end))
 }
 
-priv fn Net.each(n: Net, buf: [u8], f: (u64, u64, u64) -> () from { f }) {
-    let from: u64 = 0
-    while from < buf.len() {
-        let hit = if n.quick is .Some(q) { q.next(buf, from) } else if n.finder is .Some(s) { s.next(buf, from) } else { Option<slayer.aho.Found>.None }
-        let .Some(m) = hit else { return }
-        f(n.owner[m.word], m.start, m.end)
-        from = m.end
-    }
+priv fn Net.each(n: Net, buf: [u8], mut scratch: Vec<u32>, f: (u64, u64, u64) -> () from { f }) {
+    for m in n.finder.find(buf, mut scratch) { f(n.owner[m.word], m.start, m.end) }
 }
 
 /// Pass 2 on one task: every copy of the known values.
-priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slayer.Progress, mut buf: std.bytes.Bytes) -> slayer.work.Done<Copy> needs {
+priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slayer.Progress, mut scratch: Vec<u32>, mut buf: std.bytes.Bytes) -> slayer.work.Done<Copy> needs {
     std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd
 } {
     let i = t.source
@@ -145,7 +139,7 @@ priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slaye
                 let db = slayer.sql.Db.open(t.path, .Read)?
                 defer slayer.sql.Db.close(move db)
                 trouble = slayer.cells.each(db, n, of, { c, bytes =>
-                    net.each(bytes, { who, start, end =>
+                    net.each(bytes, mut scratch, { who, start, end =>
                         if !told[who] {
                             told[who] = true
                             out.push(Copy { who, seen: .InRow })
@@ -161,7 +155,7 @@ priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slaye
                 let told: Vec<bool> = Vec.filled(net.findings, false)
                 let (from, to, _) = slayer.feed.piece(t.path, n, of, mut buf)?
                 let text = buf.view_of()[from..to]
-                net.each(text, { who, start, end =>
+                net.each(text, mut scratch, { who, start, end =>
                     if !told[who] && fits(text, start, end) {
                         told[who] = true
                         out.push(Copy { who, seen: .InFile })
@@ -169,7 +163,7 @@ priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slaye
                 })
             }
             .Packed => slayer.feed.unpacked(t.path, { buf, base, lines =>
-                net.each(buf, { who, start, end =>
+                net.each(buf, mut scratch, { who, start, end =>
                     if fits(buf, start, end) {
                         if in_text(i, s.cursed, buf, base, lines, start, end - start) is .Some((place, _)) {
                             out.push(Copy { who, seen: .At(place.clone()) })
@@ -181,7 +175,7 @@ priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slaye
             .Piece { n, of } => {
                 let (from, to, base) = slayer.feed.piece(t.path, n, of, mut buf)?
                 let text = buf.view_of()[from..to]
-                net.each(text, { who, start, end =>
+                net.each(text, mut scratch, { who, start, end =>
                     if fits(text, start, end) {
                         if in_text(i, s.cursed, text, base, 0, start, end - start) is .Some((place, _)) {
                             out.push(Copy { who, seen: .At(place.clone()) })
@@ -323,17 +317,15 @@ priv fn copies(
         }
     }
     if words.is_empty() { return }
-    let quick = slayer.skip.Skipper.new(words)
-    // The thorough one is only for values that are too short to skip over anything.
-    let finder: Option<slayer.aho.Finder> = if quick.is_none() { .Some(slayer.aho.Finder.new(words, false)) } else { .None }
-    let net = Net { quick, finder, owner, findings: findings.len() }
+    let net = Net { finder: slayer.net.Net.new(words), owner, findings: findings.len() }
     let queue = slayer.work.Queue.new(sources, true)
     let all = std.tasks.par_map_dynamic(slayer.work.workers().view_of(), 1, { _ =>
         let mine: Vec<(u64, slayer.work.Done<Copy>)> = Vec.with_capacity(64)
+        let scratch = slayer.teddy.scratch()
         let buf = slayer.work.room()
         while queue.take(p) is .Some(i) {
             let t: view slayer.work.Task = queue.tasks[i]
-            mine.push((i, copies_in(t, sources[t.source], net, p, mut buf)))
+            mine.push((i, copies_in(t, sources[t.source], net, p, mut scratch, mut buf)))
             queue.finished(i, p)
         }
         mine

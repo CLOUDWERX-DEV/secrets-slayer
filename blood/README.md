@@ -9,7 +9,7 @@ You need Blood 0.0.24 and a C compiler, because SQLite and zstd come along as C 
 ```sh
 cd blood
 blood pkg fetch
-blood build slayer.main -o slayer
+blood build slayer.main --lto full -o slayer
 ./slayer --demo
 ```
 

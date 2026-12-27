@@ -42,7 +42,7 @@ pub struct CustomRule {
 
 pub struct Rules {
     pub list: Vec<Rule>
-    priv keywords: slayer.keywords.Keywords
+    priv keywords: slayer.teddy.Teddy
     /// Which rule each keyword belongs to. None is the guesswork.
     priv owner: Vec<Option<u64>>
     priv guesser: slayer.guess.Guesser
@@ -110,13 +110,13 @@ pub fn Rules.new(custom: Vec<CustomRule>) -> Rules fails { BadRule } {
         })
     }
     let guesser = try { slayer.guess.Guesser.new()? } catch { regex.Refused { .. } => fail BadRule { what: "guess" } }
-    Rules { list, keywords: slayer.keywords.Keywords.new(words), owner, guesser, guessed, first_custom, url, resend }
+    Rules { list, keywords: slayer.teddy.Teddy.new(words, false), owner, guesser, guessed, first_custom, url, resend }
 }
 
 pub fn Rules.desk(r: Rules) -> Desk {
     let works: Vec<Option<regex.PikeWork>> = []
     for _ in r.list { works.push(.None) }
-    Desk { found: slayer.keywords.scratch(), works, guess: r.guesser.desk() }
+    Desk { found: slayer.teddy.scratch(), works, guess: r.guesser.desk() }
 }
 
 pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
@@ -129,7 +129,7 @@ pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
 /// How many keywords there are in a piece of text.
 pub fn Rules.count(r: Rules, buf: [u8]) -> u64 {
     let n: u64 = 0
-    let found = slayer.keywords.scratch()
+    let found = slayer.teddy.scratch()
     r.keywords.each(buf, mut found) { _ => n += 1 }
     n
 }
