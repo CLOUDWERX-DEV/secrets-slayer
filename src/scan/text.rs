@@ -36,6 +36,7 @@ pub fn piece(path: &Path, n: u64, of: u64, buf: &mut Vec<u8>) -> Result<(Range<u
         file.seek(SeekFrom::Start(base))?;
     }
     buf.clear();
+    buf.reserve(PIECE + 2 * REACH);
     let own = (from - base) as usize;
     let want = if last { u64::MAX } else { (own + PIECE - 1) as u64 };
     (&file).take(want).read_to_end(buf)?;

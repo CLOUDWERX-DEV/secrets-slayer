@@ -4,7 +4,7 @@
 const NONE: u16 = u16::MAX;
 const SPOTS: usize = 4096;
 /// How many places are looked at before looking closer.
-const BLOCK: usize = 4096;
+const BLOCK: usize = 1024;
 
 pub struct Keywords {
     /// For the first three letters of a keyword: which groups of keywords have a letter with these low and high bits there.

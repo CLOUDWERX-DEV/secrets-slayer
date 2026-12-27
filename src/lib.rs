@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod art;
+pub mod clean;
 pub mod cli;
 pub mod commands;
 pub mod config;

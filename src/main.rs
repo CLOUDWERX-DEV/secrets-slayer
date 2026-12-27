@@ -49,6 +49,7 @@ fn tempdir() -> Result<Stage> {
 }
 
 fn main() -> ExitCode {
+    slayer::clean::start();
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {

@@ -14,8 +14,8 @@ pub enum What {
     Piece { n: u64, of: u64 },
     /// A whole compressed log, those can only be read from front to back.
     Packed,
-    /// The rows of a database.
-    Cells,
+    /// Some of the rows of a database.
+    Cells { n: i64, of: i64 },
     /// One piece of a database file as it is on disk, with what's left of deleted rows in it.
     Raw { n: u64, of: u64 },
 }
@@ -41,6 +41,11 @@ pub trait Lined {
     fn after(&mut self, lines: usize);
 }
 
+/// Databases bigger than this are read in parts of about this size.
+const BIG: u64 = 16 << 20;
+/// Buffers that got bigger than this aren't kept for the next piece.
+const KEEP: usize = 4 * text::PIECE;
+
 fn len(path: &Path) -> u64 {
     path.metadata().map(|m| m.len()).unwrap_or(0)
 }
@@ -61,7 +66,10 @@ fn plan(sources: &[Source], raw: bool) -> Vec<Task<'_>> {
             Kind::Text => split(size).for_each(|(n, of, size)| add(What::Piece { n, of }, &from.path, size)),
             Kind::Zstd => add(What::Packed, &from.path, size),
             Kind::Sqlite => {
-                add(What::Cells, &from.path, size);
+                let of = (size / BIG).clamp(1, 32) as i64;
+                // What's left over from dividing goes to the first one, so that it still adds up.
+                let left = size % of as u64;
+                (0..of).for_each(|n| add(What::Cells { n, of }, &from.path, size / of as u64 + if n == 0 { left } else { 0 }));
                 let wal = from.path.with_file_name(format!("{}-wal", from.path.file_name().unwrap_or_default().to_string_lossy()));
                 for file in [&from.path, &wal].into_iter().filter(|f| raw && f.exists()) {
                     split(len(file)).for_each(|(n, of, _)| add(What::Raw { n, of }, file, 0));
@@ -84,7 +92,7 @@ pub fn over<T: Send + Lined>(
     let tasks = plan(sources, raw);
     // What can't be split goes first, or it's what everybody waits for at the end.
     let mut turns: Vec<usize> = (0..tasks.len()).collect();
-    turns.sort_by_key(|i| Reverse(if matches!(tasks[*i].what, What::Cells | What::Packed) { tasks[*i].size } else { 0 }));
+    turns.sort_by_key(|i| Reverse(if matches!(tasks[*i].what, What::Cells { .. } | What::Packed) { tasks[*i].size } else { 0 }));
     let next = AtomicUsize::new(0);
     let done = rayon::broadcast(|_| {
         let (mut mine, mut buf) = (Vec::new(), Vec::new());
@@ -94,6 +102,9 @@ pub fn over<T: Send + Lined>(
             }
             mine.push((*i, f(&tasks[*i], &mut buf)));
             p.done.fetch_add(tasks[*i].size, Relaxed);
+            if buf.capacity() > KEEP {
+                buf = Vec::new();
+            }
         }
         buf.zeroize();
         mine

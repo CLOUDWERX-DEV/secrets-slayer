@@ -149,9 +149,9 @@ fn each_piece<T>(t: &Task, logins: bool, p: &Progress, buf: &mut Vec<u8>, mut f:
     let mut d = Done { items: vec![], lines: 0, trouble: vec![] };
     let (source, own) = (t.source, t.from.cursed);
     match t.what {
-        What::Cells => {
+        What::Cells { n, of } => {
             let db = sqlite::open(&t.path, false)?;
-            d.trouble = sqlite::cells(&db, |c| {
+            d.trouble = sqlite::cells(&db, (n, of), |c| {
                 if logins || !(c.table.login || c.fixed) {
                     let cursed = if c.fixed { Some(KEYED) } else { own };
                     f(Piece { source, buf: c.bytes, base: 0, lines: 0, cell: Some(&c), cursed }, &mut d.items);
