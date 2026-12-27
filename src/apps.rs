@@ -2,6 +2,7 @@
 
 use etcetera::BaseStrategy;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -29,6 +30,8 @@ pub struct Source {
     pub kind: Kind,
     pub what: &'static str,
     pub cursed: Option<&'static str>,
+    /// How big it was when it was found.
+    pub size: u64,
 }
 
 struct Place {
@@ -225,11 +228,21 @@ fn kind_of(path: &Path) -> Option<Kind> {
     })
 }
 
-fn push(out: &mut Vec<Source>, app: usize, path: &Path, what: &'static str, cursed: Option<&'static str>) {
-    // A link could lead out of the app's folder, so it isn't followed.
-    let plain = path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
-    if let Some(kind) = kind_of(path).filter(|_| plain && !out.iter().any(|s| s.path == path)) {
-        out.push(Source { app, path: path.to_path_buf(), kind, what, cursed });
+/// The files of one app, each of them once.
+#[derive(Default)]
+struct Found {
+    files: Vec<Source>,
+    paths: HashSet<PathBuf>,
+}
+
+impl Found {
+    fn add(&mut self, app: usize, path: &Path, what: &'static str, cursed: Option<&'static str>) {
+        let Some(kind) = kind_of(path) else { return };
+        // A link could lead out of the app's folder, so it isn't followed.
+        let Ok(m) = path.symlink_metadata() else { return };
+        if m.is_file() && m.len() > 0 && self.paths.insert(path.to_path_buf()) {
+            self.files.push(Source { app, path: path.to_path_buf(), kind, what, cursed, size: m.len() });
+        }
     }
 }
 
@@ -237,7 +250,7 @@ fn push(out: &mut Vec<Source>, app: usize, path: &Path, what: &'static str, curs
 pub fn sources(apps: &[App]) -> Vec<Source> {
     let mut out = Vec::new();
     for (i, app) in apps.iter().enumerate().filter(|(_, a)| a.on) {
-        let mut found = Vec::new();
+        let mut found = Found::default();
         if let Some(known) = KNOWN.get(app.places) {
             for root in &app.roots {
                 for p in known.places {
@@ -246,7 +259,7 @@ pub fn sources(apps: &[App]) -> Vec<Source> {
                     for e in WalkDir::new(&path).max_depth(depth).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
                         let name = e.file_name().to_string_lossy();
                         if e.depth() == 0 || p.ends.is_empty() || p.ends.iter().any(|x| name.ends_with(x)) {
-                            push(&mut found, i, e.path(), p.what, p.cursed);
+                            found.add(i, e.path(), p.what, p.cursed);
                         }
                     }
                 }
@@ -258,11 +271,11 @@ pub fn sources(apps: &[App]) -> Vec<Source> {
             let whole = base.is_dir() && base == Path::new(g);
             for e in WalkDir::new(&base).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
                 if whole || m.is_match(e.path()) {
-                    push(&mut found, i, e.path(), "logs", None);
+                    found.add(i, e.path(), "logs", None);
                 }
             }
         }
-        out.append(&mut found);
+        out.append(&mut found.files);
     }
     out
 }

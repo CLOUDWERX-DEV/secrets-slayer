@@ -33,7 +33,7 @@ pub fn around(report: &Report, finding: &Finding, place: &Place) -> Result<Aroun
         }
         At::File { offset } if source.kind == Kind::Zstd => {
             let mut all = Vec::new();
-            text::open(&source.path, true)?.read_to_end(&mut all)?;
+            text::unpack(&source.path)?.read_to_end(&mut all)?;
             (all, *offset as usize)
         }
         At::File { offset } => {

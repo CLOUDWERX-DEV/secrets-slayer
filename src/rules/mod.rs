@@ -2,10 +2,11 @@
 
 mod guess;
 pub mod judge;
+mod keywords;
+mod quick;
 mod tokens;
 
 use crate::escape::{word_edge_after, word_edge_before};
-use aho_corasick::AhoCorasick;
 use anyhow::{Context, Result};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,7 @@ pub struct CustomRule {
 
 pub struct Rules {
     pub list: Vec<Rule>,
-    keywords: AhoCorasick,
+    keywords: keywords::Keywords,
     /// Which rule each keyword belongs to. None is the guesswork.
     owner: Vec<Option<usize>>,
     custom: Vec<usize>,
@@ -69,7 +70,7 @@ impl Rules {
         let (mut list, mut words, mut owner) = (Vec::new(), Vec::new(), Vec::new());
         for t in tokens::SHAPES {
             for k in t.keywords {
-                words.push(k.to_string());
+                words.push(*k);
                 owner.push(Some(list.len()));
             }
             list.push(Rule {
@@ -85,7 +86,7 @@ impl Rules {
             list.push(Rule { id, name, confidence: Confidence::Likely, prefix: 0, revoke: "", pattern: None });
         }
         for k in guess::KEYWORDS {
-            words.push(k.to_string());
+            words.push(*k);
             owner.push(None);
         }
         let mut own = Vec::new();
@@ -96,8 +97,7 @@ impl Rules {
             let name: &'static str = Box::leak(c.name.clone().into_boxed_str());
             list.push(Rule { id: name, name, confidence: Confidence::Sure, prefix: 0, revoke: "", pattern: Some(pattern) });
         }
-        let keywords = AhoCorasick::builder().ascii_case_insensitive(true).build(&words)?;
-        Ok(Rules { list, keywords, owner, custom: own })
+        Ok(Rules { list, keywords: keywords::Keywords::new(&words), owner, custom: own })
     }
 
     pub fn get(&self, id: &str) -> Option<&Rule> {
@@ -108,25 +108,29 @@ impl Rules {
     pub fn find(&self, buf: &[u8]) -> Vec<Hit> {
         let mut hits = Vec::new();
         // The last place each rule already looked at, so a repeated keyword doesn't search the same text again.
-        let mut seen = vec![0usize; self.list.len()];
+        let mut seen: Vec<usize> = Vec::new();
         let mut guessed = 0;
-        for k in self.keywords.find_overlapping_iter(buf) {
-            let Some(i) = self.owner[k.pattern().as_usize()] else {
-                if k.start() >= guessed {
-                    let hi = buf.len().min(k.end() + 160);
-                    guess::around(buf, guessed.max(k.start().saturating_sub(64)), hi, &mut hits);
-                    guessed = k.end() + 1;
+        let mut logins = quick::Logins::default();
+        self.keywords.each(buf, |k| {
+            let Some(i) = self.owner[k.word] else {
+                if k.start >= guessed {
+                    let hi = buf.len().min(k.end + 160);
+                    guess::around(buf, guessed.max(k.start.saturating_sub(64)), hi, &mut hits);
+                    guessed = k.end + 1;
                 }
-                continue;
+                return;
             };
-            let rule = &self.list[i];
-            let lo = k.start().saturating_sub(LEAD).max(seen[i]);
-            if k.end() <= seen[i] {
-                continue;
+            if seen.is_empty() {
+                seen.resize(self.list.len(), 0);
             }
-            let hi = buf.len().min(k.end() + if rule.id == "private-key" { REACH - LEAD } else { 4096 });
-            seen[i] = self.shape(rule, buf, lo, hi, &mut hits).max(k.end());
-        }
+            let rule = &self.list[i];
+            let lo = k.start.saturating_sub(LEAD).max(seen[i]);
+            if k.end <= seen[i] || (rule.id == "url-password" && !logins.worth(buf, k.end)) {
+                return;
+            }
+            let hi = buf.len().min(k.end + if rule.id == "private-key" { REACH - LEAD } else { 4096 });
+            seen[i] = self.shape(rule, buf, lo, hi, &mut hits).max(k.end);
+        });
         for i in &self.custom {
             self.shape(&self.list[*i], buf, 0, buf.len(), &mut hits);
         }

@@ -1,7 +1,7 @@
 //! Secrets without a shape of their own, found by the words around them: `password = "…"`, `--password …`, and the
 //! way people really hand them over in a chat: "the pass is …".
 
-use super::{Confidence, Hit, judge};
+use super::{Confidence, Hit, judge, quick};
 use regex::bytes::Regex;
 use std::sync::LazyLock;
 
@@ -139,30 +139,42 @@ fn grade(v: &[u8], quoted: bool, passwordish: bool) -> Option<Confidence> {
 
 /// `name = value`, in any config, shell or JSON spelling.
 fn assigned(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
-    for c in ASSIGN.captures_iter(&buf[lo..hi]) {
-        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else { continue };
-        if about_a_secret(name.as_bytes()) {
+    let mut found = Vec::new();
+    if !quick::settings(buf, lo, hi, &mut found) {
+        found = by_pattern(buf, lo, hi);
+    }
+    for s in found {
+        let name = &buf[s.lo..s.hi];
+        if about_a_secret(name) {
             continue;
         }
-        let start = lo + all.end();
-        let quote = c.get(3).map(|q| q.as_bytes());
-        let end = match quote {
-            Some(q) => match quoted_end(buf, start, q) {
-                Some(e) => e,
-                None => continue,
-            },
-            None => bare_end(buf, start),
+        let quote = &buf[s.quote..s.end];
+        let end = if quote.is_empty() {
+            bare_end(buf, s.end)
+        } else {
+            let Some(e) = quoted_end(buf, s.end, quote) else { continue };
+            e
         };
         // A bare name with a call or an index after it is code.
-        if quote.is_none() && matches!(buf.get(end), Some(b'(' | b'[')) {
+        if quote.is_empty() && matches!(buf.get(end), Some(b'(' | b'[')) {
             continue;
         }
-        let low = String::from_utf8_lossy(name.as_bytes()).to_ascii_lowercase();
-        let passwordish = low.contains("pass") || low.contains("pwd");
-        if let Some(confidence) = grade(&buf[start..end], quote.is_some(), passwordish) {
-            hits.push(Hit { start, end, rule: ASSIGNED, confidence });
+        let low = name.to_ascii_lowercase();
+        let passwordish = memchr::memmem::find(&low, b"pass").is_some() || memchr::memmem::find(&low, b"pwd").is_some();
+        if let Some(confidence) = grade(&buf[s.end..end], !quote.is_empty(), passwordish) {
+            hits.push(Hit { start: s.end, end, rule: ASSIGNED, confidence });
         }
     }
+}
+
+/// The same settings by the book.
+fn by_pattern(buf: &[u8], lo: usize, hi: usize) -> Vec<quick::Setting> {
+    let found = ASSIGN.captures_iter(&buf[lo..hi]).filter_map(|c| {
+        let (all, name) = (c.get(0)?, c.get(1)?);
+        let end = lo + all.end();
+        Some(quick::Setting { lo: lo + name.start(), hi: lo + name.end(), quote: c.get(3).map_or(end, |q| lo + q.start()), end })
+    });
+    found.collect()
 }
 
 fn flagged(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
@@ -239,6 +251,28 @@ fn phrase_end(buf: &[u8], start: usize) -> usize {
 /// Tries every guess on the text around a keyword.
 pub fn around(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
     assigned(buf, lo, hi, hits);
-    flagged(buf, lo, hi, hits);
-    spoken(buf, lo, hi, hits);
+    let odd = quick::has_odd_letter(&buf[lo..hi]);
+    if odd || quick::may_have_flag(&buf[lo..hi]) {
+        flagged(buf, lo, hi, hits);
+    }
+    if odd || quick::may_be_told(&buf[lo..hi]) {
+        spoken(buf, lo, hi, hits);
+    }
+}
+
+/// Holds the quick way next to the patterns. Says what's different.
+#[cfg(test)]
+pub fn differs(buf: &[u8]) -> Option<String> {
+    let mut found = Vec::new();
+    if quick::settings(buf, 0, buf.len(), &mut found) {
+        let book = by_pattern(buf, 0, buf.len());
+        if found != book {
+            return Some(format!("settings {found:?} and {book:?}"));
+        }
+    }
+    let odd = quick::has_odd_letter(buf);
+    if !odd && !quick::may_have_flag(buf) && FLAG.is_match(buf) {
+        return Some("flag".into());
+    }
+    (!odd && !quick::may_be_told(buf) && SPEECH.is_match(buf)).then(|| "speech".into())
 }
