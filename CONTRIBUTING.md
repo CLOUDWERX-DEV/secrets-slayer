@@ -58,6 +58,8 @@ The Rust one in `src/` and the one in `blood/` both get released and are suppose
 | `src/scan/` | finding them |
 | `src/wipe/` | masking them |
 | `src/art/` | the blood, the fonts and the skull |
+| `src/teddy.rs` | looks for a lot of words at once |
+| `src/clean.rs` | writes over memory the program is done with |
 | `src/tui/` | the full screen version |
 | `src/demo.rs` | the pretend home |
 | `examples/shots.rs` | draws the pictures in the README |
