@@ -1,0 +1,74 @@
+/// Small helpers for raw bytes that may or may not be text.
+namespace slayer.ascii
+
+@inline pub fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+@inline pub fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+@inline pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+@inline pub fn is_alpha(b: u8) -> bool { is_lower(b) || is_upper(b) }
+@inline pub fn is_alnum(b: u8) -> bool { is_alpha(b) || is_digit(b) }
+@inline pub fn is_hex(b: u8) -> bool { is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+@inline pub fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+@inline pub fn is_graphic(b: u8) -> bool { b >= 33 && b <= 126 }
+@inline pub fn is_word(b: u8) -> bool { is_alnum(b) || b == '_' }
+
+pub fn to_lower(b: u8) -> u8 { if is_upper(b) { b + 32 } else { b } }
+
+pub fn lower(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    for b in v { out.push(to_lower(b)) }
+    out
+}
+
+pub fn has(v: [u8], b: u8) -> bool {
+    for x in v {
+        if x == b { return true }
+    }
+    false
+}
+
+/// Where `needle` first is in `v`.
+pub fn find(v: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() > v.len() { return .None }
+    let at = std.bytes.find(v, 0, v.len(), needle)
+    if at + needle.len() <= v.len() { .Some(at) } else { .None }
+}
+
+pub fn contains(v: [u8], needle: [u8]) -> bool { find(v, needle).is_some() }
+
+pub fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn starts_with(v: [u8], head: [u8]) -> bool { v.len() >= head.len() && same(v[..head.len()], head) }
+
+pub fn ends_with(v: [u8], tail: [u8]) -> bool { v.len() >= tail.len() && same(v[v.len() - tail.len()..], tail) }
+
+/// `v` without any copy of `needle`.
+pub fn without(v: [u8], needle: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    let i: u64 = 0
+    while i < v.len() {
+        if starts_with(v[i..], needle) {
+            i += needle.len()
+        } else {
+            out.push(v[i])
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn owned(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    for b in v { out.push(b) }
+    out
+}
+
+/// `a` minus `b`, but never below zero.
+@inline pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+@inline pub fn min(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+@inline pub fn max(a: u64, b: u64) -> u64 { if a > b { a } else { b } }

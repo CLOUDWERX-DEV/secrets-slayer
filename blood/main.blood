@@ -1,0 +1,78 @@
+/// Hunts down passwords, API keys and tokens in AI coding chat logs and X's them out.
+namespace slayer
+
+pub const VERSION: str = "0.2.0"
+
+priv fn run(a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.Poll, std.tasks.Tasks,
+    std.os.ExitCleanup, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths
+} fails { Fault } {
+    if !a.demo { return act(slayer.config.Config.load()?, a)? }
+    let home = slayer.path.join(std.sys.temp_dir(), "secrets-slayer-demo-${std.sys.Process.pid()}")
+    try { std.sys.Fs.create_dir(home)? } catch { e => fail io_fault(e) }
+    // The pretend home is removed when the demo is over, however it ends.
+    defer { std.sys.Fs.remove_tree(home) ?? () }
+    let _ = slayer.demo.build(home)?
+    act(slayer.config.Config.demo(home), a)?
+}
+
+priv fn act(move c: slayer.config.Config, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Poll, std.tasks.Tasks, std.os.ExitCleanup,
+    slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths
+} fails { Fault } {
+    match a.command {
+        "scan" => slayer.commands.scan(c, a)?,
+        "slay" => slayer.commands.slay(mut c, a)?,
+        "hunt" => slayer.commands.hunt(mut c, a)?,
+        "apps" | "apps on" | "apps off" => slayer.commands.apps(mut c, a)?,
+        "rules" => slayer.commands.rules(c)?,
+        "config" => {
+            slayer.term.say(slayer.config.path()?)
+            0
+        }
+        "completions" => {
+            slayer.term.put(slayer.cli.completions(a.loose[0]))
+            0
+        }
+        _ => {
+            if !std.sys.Stdio.is_tty(1) { fail Fault { text: "the full-screen version needs a terminal. For scripts, use `slayer scan`" } }
+            slayer.tui.run(move c)?
+            0
+        }
+    }
+}
+
+/// Does what the arguments say. Returns the exit code.
+pub fn serve(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.Poll, std.tasks.Tasks,
+    std.os.ExitCleanup, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths
+} {
+    try { run(slayer.args.parse(slayer.cli.commands(), VERSION, args)?)? } catch {
+        slayer.args.Answer { text, is_error } => {
+            let fd: i32 = if is_error { 2 } else { 1 }
+            let bytes = slayer.ascii.owned(slayer.args.painted(text, slayer.term.has_colours(fd)))
+            if is_error { std.sys.Stdio.write_err_bytes(bytes) ?? () } else { std.sys.Stdio.write_out(bytes) ?? () }
+            if is_error { 2 } else { 0 }
+        }
+        Fault { text } => {
+            slayer.term.warn("slayer: $text")
+            3
+        }
+    }
+}
+
+fn main() -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.Poll
+} {
+    let args: Vec<str> = []
+    for a in std.os.args() { args.push(a.clone()) }
+    // Only what looks into logs gets to see secrets.
+    let looks = args.is_empty()
+    for a in args {
+        if a == "scan" || a == "slay" || a == "hunt" || a == "--demo" { looks = true }
+    }
+    if looks {
+        provide { std.sys.ProcSys, slayer.clean.Memory } { slayer.clean.start() }
+    }
+    provide { std.tasks.PoolTasks, std.os.ExitCleanup, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths } { serve(args) }
+}

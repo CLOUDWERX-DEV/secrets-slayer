@@ -1,0 +1,174 @@
+/// Telling a real secret from a placeholder, a variable name or plain code.
+namespace slayer.judge
+
+priv const STAND_INS: [str; 34] = [
+    "example", "placeholder", "changeme", "change-me", "change_me", "your", "xxxx", "****", "....", "••",
+    "dummy", "redacted", "hidden", "insert", "replace", "goes-here", "goes_here", "sample", "1234567890",
+    "abcdefgh", "abc123", "deadbeef", "foobar", "<", "$${", "$(", "{{", "}}", "%s", "process.env",
+    "os.environ", "getenv", "import.meta", "secrets.",
+]
+
+priv const PLAIN_WORDS: [str; 29] = [
+    "true", "false", "null", "none", "undefined", "string", "str", "bool", "number", "optional", "required",
+    "default", "unknown", "empty", "missing", "password", "secret", "token", "value", "text", "test", "todo",
+    "bytes", "object", "array", "function", "return", "async", "await",
+]
+
+/// Names from the world of passwords that have digits in them, so they look like one.
+priv const TERMS: [str; 37] = [
+    "sha1", "sha2", "sha3", "sha5", "sha-", "aes", "pbkdf2", "hmac", "argon2", "bcrypt", "scrypt", "blake",
+    "ed25519", "x25519", "rsa", "chacha", "base64", "base32", "md5", "oauth", "1password", "utf8", "utf-8",
+    "uint8", "http", "ipv4", "ipv6", "2fa", "totp", "fido2", "passw0rd", "p@ssw0rd", "password", "hs256",
+    "hunter2", "token1", "secret1",
+]
+
+/// Already wiped, or never filled in.
+pub fn is_masked(v: [u8]) -> bool {
+    let x: u64 = 0
+    for b in v {
+        if b == 'X' || b == 'x' || b == '*' || b == '.' || b == '-' || b == '_' { x += 1 }
+    }
+    x * 10 >= v.len() * 8
+}
+
+priv fn is_plain_number(b: u8) -> bool { slayer.ascii.is_digit(b) || slayer.ascii.has(" .,:%+-=^~<>v", b) }
+
+pub fn is_stand_in(v: [u8]) -> bool {
+    if v.is_empty() || is_masked(v) { return true }
+    let low = slayer.ascii.lower(v)
+    let rest = low.clone()
+    for t in TERMS {
+        if slayer.ascii.contains(rest, t) { rest = slayer.ascii.without(rest, t) }
+    }
+    if rest.len() < low.len() {
+        let left: u64 = 0
+        for b in rest {
+            if slayer.ascii.is_alnum(b) { left += 1 }
+        }
+        if left <= 3 { return true }
+    }
+    if slayer.ascii.contains(low, "***") || slayer.ascii.contains(low, ": ") { return true }
+    // Versions, sizes, times and other plain numbers.
+    if v.len() < 24 {
+        let plain = true
+        for b in v {
+            if !is_plain_number(b) { plain = false }
+        }
+        if plain { return true }
+    }
+    for s in STAND_INS {
+        if slayer.ascii.contains(low, s) { return true }
+    }
+    for w in PLAIN_WORDS {
+        if slayer.ascii.same(low, w) { return true }
+    }
+    // One character over and over.
+    let first = v[0]
+    let n: u64 = 0
+    for b in v {
+        if b == first { n += 1 }
+    }
+    v.len() > 3 && n * 10 >= v.len() * 8
+}
+
+/// Shannon entropy, in bits per byte.
+pub fn entropy(v: [u8]) -> f64 {
+    let seen: Vec<u64> = Vec.filled(256, 0)
+    for b in v { seen[b.to_u64()] += 1 }
+    let n = slayer.ascii.max(v.len(), 1).to_f64()
+    let sum: f64 = 0.0
+    for c in seen {
+        if c > 0 {
+            let p = c.to_f64() / n
+            sum += -p * std.f64.log2(p)
+        }
+    }
+    sum
+}
+
+@derive(Copy)
+pub struct Mix {
+    pub lower: bool
+    pub upper: bool
+    pub digit: bool
+    pub symbol: bool
+}
+
+pub fn Mix.of(v: [u8]) -> Mix {
+    let m = Mix { lower: false, upper: false, digit: false, symbol: false }
+    for b in v {
+        if slayer.ascii.is_lower(b) {
+            m.lower = true
+        } else if slayer.ascii.is_upper(b) {
+            m.upper = true
+        } else if slayer.ascii.is_digit(b) {
+            m.digit = true
+        } else {
+            m.symbol = true
+        }
+    }
+    m
+}
+
+pub fn Mix.letter(m: Mix) -> bool { m.lower || m.upper }
+
+pub fn Mix.kinds(m: Mix) -> u64 {
+    let n: u64 = 0
+    if m.lower { n += 1 }
+    if m.upper { n += 1 }
+    if m.digit { n += 1 }
+    if m.symbol { n += 1 }
+    n
+}
+
+priv fn is_wordy(v: [u8]) -> bool {
+    if v.len() < 4 { return false }
+    for b in v {
+        if !(slayer.ascii.is_lower(b) || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+priv fn is_variable(v: [u8]) -> bool {
+    if v.is_empty() || v[0] != '$' { return false }
+    for b in v[1..] {
+        if !(slayer.ascii.is_alpha(b) || b == '_') { return false }
+    }
+    true
+}
+
+/// Code rather than a value: `getPassword()`, `config.password`, `PASSWORD_FIELD`, a path.
+pub fn is_code(v: [u8]) -> bool {
+    for b in v {
+        if b == '(' || b == '{' || b == '[' || b == ';' { return true }
+    }
+    for head in ["/", "~/", "./"] {
+        if slayer.ascii.starts_with(v, head) { return true }
+    }
+    if is_variable(v) { return true }
+    for mark in ["://", "::", "->", "&&", "||"] {
+        if slayer.ascii.contains(v, mark) { return true }
+    }
+    // A path or a model name: words between slashes.
+    if slayer.ascii.has(v, '/') {
+        let from: u64 = 0
+        for i in 0..=v.len() {
+            if i == v.len() || v[i] == '/' {
+                if is_wordy(v[from..i]) { return true }
+                from = i + 1
+            }
+        }
+    }
+    if slayer.ascii.contains(v, "flags.") { return true }
+    // words.joined.like_this or CamelCaseNames without a single digit
+    for b in v {
+        if !(slayer.ascii.is_alpha(b) || b == '_' || b == '.' || b == '-') { return false }
+    }
+    true
+}
+
+/// Strong enough that finding the same text elsewhere can't be a coincidence.
+pub fn is_distinct(v: [u8]) -> bool {
+    let m = Mix.of(v)
+    v.len() >= 8 && ((m.digit && m.letter()) || (m.symbol && m.kinds() >= 3)) && entropy(v) >= 2.5 && !is_stand_in(v)
+}

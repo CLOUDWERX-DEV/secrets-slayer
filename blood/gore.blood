@@ -1,0 +1,220 @@
+/// Everything that drips, sprays and dries.
+namespace slayer.gore
+
+/// A small generator, so effects need nothing from outside and can be repeated in tests.
+@derive(Copy)
+pub struct Dice { priv at: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { at: seed | 1 } }
+
+/// From 0 up to 1.
+pub fn Dice.roll(mut d: Dice) -> f32 {
+    d.at = d.at ^ d.at << 13
+    d.at = d.at ^ d.at >> 7
+    d.at = d.at ^ d.at << 17
+    (d.at >> 40).to_f32() / 16777216.0
+}
+
+pub fn Dice.between(mut d: Dice, a: f32, b: f32) -> f32 {
+    let r = d.roll()
+    a + (b - a) * r
+}
+
+@derive(Copy)
+priv struct Run {
+    x: i64
+    len: f32
+    max: f32
+    speed: f32
+    wide: bool
+    /// Below zero it waits.
+    wait: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct Drop {
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    size: f32
+    life: f32
+    /// Runs down behind the words, not over them.
+    quiet: bool
+}
+
+/// The blood on screen. Positions are pixels, so half a cell high.
+pub struct Gore {
+    pub level: u64
+    priv dice: Dice
+    priv runs: Vec<Run> = []
+    priv width: i64 = 0
+    priv drops: Vec<Drop> = []
+    priv stains: std.Map<u64, f32>
+    priv slash: Option<f32> = .None
+}
+
+priv const SLASH: f32 = 0.42
+priv const PI: f32 = 3.14159265
+
+pub fn Gore.new(level: u64, seed: u64) -> Gore { Gore { level, dice: Dice.new(seed), stains: std.Map.new() } }
+
+priv fn Gore.fill(mut g: Gore, width: i64, deep: f32) {
+    g.width = width
+    g.runs.clear()
+    let gaps: [f32; 4] = [999.0, 11.0, 6.0, 3.5]
+    let gap = gaps[g.level]
+    let x = g.dice.between(0.0, gap)
+    while x.to_i64() < width {
+        let max = g.dice.between(2.0, deep)
+        if !(g.dice.roll() < 0.25) { max = max * 0.55 }
+        let speed = g.dice.between(1.5, 6.0)
+        let len = g.dice.roll() * max
+        g.runs.push(Run { x: x.to_i64(), len, max, speed, wide: g.dice.roll() < 0.4 })
+        x += slayer.art.high(g.dice.between(gap * 0.5, gap * 1.6), 2.0)
+    }
+}
+
+priv fn spot(x: i64, y: i64) -> u64 { (x << 32 | y).to_u64() }
+
+/// Moves everything on by `dt` seconds. `floor` is the height of the screen in pixels.
+pub fn Gore.step(mut g: Gore, dt: f32, floor: f32) {
+    let falling: Vec<(f32, f32)> = []
+    for i in 0..g.runs.len() {
+        if g.runs[i].wait > 0.0 {
+            g.runs[i].wait -= dt
+            continue
+        }
+        let r = g.runs[i]
+        let len = r.len + r.speed * dt * slayer.art.high(1.1 - r.len / r.max, 0.08)
+        if len >= r.max {
+            falling.push((r.x.to_f32(), len + 1.0))
+            len = r.max * 0.45
+            g.runs[i].wait = g.dice.between(0.6, 5.0)
+        }
+        g.runs[i].len = len
+    }
+    if g.level > 1 {
+        for f in falling { g.drops.push(Drop { x: f.0, y: f.1, vx: 0.0, vy: 6.0, size: 1.0, life: 3.0, quiet: true }) }
+    }
+    let left: Vec<Drop> = []
+    for was in g.drops {
+        let d = was
+        d.vy += 90.0 * dt
+        d.x += d.vx * dt
+        d.y += d.vy * dt
+        d.life -= dt
+        if d.life > 0.0 && d.y < floor && d.x >= 0.0 {
+            left.push(d)
+        } else if d.x >= 0.0 {
+            let k = spot(d.x.to_i64(), (slayer.art.high(slayer.art.low(d.y, floor - 1.0), 0.0) / 2.0).to_i64())
+            let s = g.stains.lookup(k) ?? 0.0
+            g.stains.insert(k, slayer.art.low(s + 0.35 * d.size, 0.9))
+        }
+    }
+    g.drops = left
+    let wet: std.Map<u64, f32> = std.Map.new()
+    for k in g.stains.keys() {
+        let s = (g.stains.lookup(k) ?? 0.0) - dt * 0.22
+        if s > 0.0 { wet.insert(k, s) }
+    }
+    g.stains = wet
+    if g.slash is .Some(t) { g.slash = if t + dt > SLASH { Option<f32>.None } else { .Some(t + dt) } }
+}
+
+/// Whether something is moving fast enough to need a high frame rate.
+pub fn Gore.busy(g: Gore) -> bool { !g.drops.is_empty() || g.slash.is_some() }
+
+/// A burst at a cell.
+pub fn Gore.splatter(mut g: Gore, col: i64, row: i64, force: f32) needs { slayer.art.Maths } {
+    let many: [f32; 4] = [0.0, 0.0, 16.0, 42.0]
+    let n = many[g.level] * force
+    for _ in 0..n.to_i64() {
+        let angle = g.dice.between(0.0, PI * 2.0)
+        let v = g.dice.between(6.0, 70.0) * slayer.art.high(force, 0.5)
+        let size = g.dice.between(0.4, 1.4)
+        let life = g.dice.between(0.25, 0.9)
+        g.drops.push(Drop {
+            x: col.to_f32(),
+            y: row.to_f32() * 2.0,
+            vx: slayer.art.Maths.cos(angle) * v * 1.5,
+            vy: slayer.art.Maths.sin(angle) * v - 18.0,
+            size,
+            life,
+            quiet: false,
+        })
+    }
+    if g.level < 2 { return }
+    for _ in 0..(n / 3.0).to_i64() {
+        let dx = g.dice.between(-9.0, 10.0) * force
+        let dy = g.dice.between(-2.0, 3.0) * force
+        let s = g.dice.between(0.3, 0.8)
+        g.stains.insert(spot(slayer.art.high(col.to_f32() + dx, 0.0).to_i64(), slayer.art.high(row.to_f32() + dy, 0.0).to_i64()), s)
+    }
+}
+
+pub fn Gore.swing(mut g: Gore) {
+    if g.level > 0 { g.slash = .Some(0.0) }
+}
+
+/// The blood that hangs from the top edge of `r`.
+pub fn Gore.curtain(mut g: Gore, mut b: slayer.screen.Buf, r: slayer.screen.Rect) needs { slayer.art.Maths } {
+    if g.level == 0 || r.w == 0 || r.h == 0 { return }
+    if g.width != r.w { g.fill(r.w, r.h.to_f32() * 2.0 - 1.0) }
+    let c = slayer.art.Canvas.over(r)
+    for x in 0..c.w {
+        let fx = x.to_f32()
+        let edge = slayer.art.Maths.sin(fx * 0.31) + slayer.art.Maths.sin(fx * 0.13 + 2.0) * 1.2
+        for y in 0..(1.0 + slayer.art.high(edge, 0.0)).to_i64() + 1 {
+            c.set(x, y, slayer.art.mix(slayer.art.BLOOD, slayer.art.GORE, y.to_f32() / 3.0))
+        }
+    }
+    for run in g.runs {
+        let end = run.len.to_i64()
+        for y in 0..end + 1 {
+            let shade = slayer.art.mix(slayer.art.GORE, slayer.art.BLOOD, y.to_f32() / run.max)
+            c.set(run.x, y, shade)
+            if run.wide && y < end - 1 { c.set(run.x + 1, y, slayer.art.mix(shade, slayer.art.CLOT, 0.4)) }
+        }
+        c.set(run.x, end, slayer.art.FRESH)
+    }
+    c.draw(mut b, r)
+}
+
+/// Dried blood tints the background, so what's written on it stays readable. Only bare floor gets stained, so rows and
+/// buttons keep their colour.
+pub fn Gore.dry(g: Gore, mut b: slayer.screen.Buf) {
+    for k in g.stains.keys() {
+        let to = slayer.art.mix(slayer.art.CRYPT, slayer.art.GORE, g.stains.lookup(k) ?? 0.0)
+        b.stain((k >> 32).to_i64(), (k & 0xFFFFFFFF).to_i64(), slayer.art.CRYPT, to)
+    }
+}
+
+/// Flying drops and the blade, over everything else. `calm` leaves out the drips, for when there's a question to read.
+pub fn Gore.over(g: Gore, mut b: slayer.screen.Buf, r: slayer.screen.Rect, calm: bool) needs { slayer.art.Maths } {
+    if !g.busy() { return }
+    let c = slayer.art.Canvas.over(r)
+    for d in g.drops {
+        let (x, y) = (d.x.to_i64(), d.y.to_i64())
+        if d.quiet && (calm || !b.is_blank(r.x + slayer.art.high_int(x, 0), r.y + slayer.art.high_int(y, 0) / 2)) { continue }
+        c.set(x, y, if d.size > 1.0 { slayer.art.FRESH } else { slayer.art.BLOOD })
+        if d.size > 1.1 { c.set(x + 1, y, slayer.art.GORE) }
+    }
+    if g.slash is .Some(t) {
+        let (w, h) = (c.w.to_f32(), c.h.to_f32())
+        let head = slayer.art.low(t / (SLASH * 0.45), 1.0)
+        let tail = slayer.art.between((t - SLASH * 0.3) / (SLASH * 0.7), 0.0, 1.0)
+        for i in (tail * w).to_i64()..slayer.art.high_int((head * w).to_i64(), (tail * w).to_i64()) {
+            let u = i.to_f32() / w
+            let bend = slayer.art.Maths.sin(u * PI)
+            let y = h * (0.86 - 0.72 * u) - bend * h * 0.10
+            let thick = (bend * 3.2 * (1.0 - tail * 0.7)).to_i64()
+            for k in -thick - 1..thick + 2 {
+                let edge = k.abs().to_f32() / (thick + 1).to_f32()
+                let color = if edge < 0.45 { slayer.art.BONE } else { slayer.art.mix(slayer.art.FRESH, slayer.art.GORE, edge) }
+                c.set(i, y.to_i64() + k, color)
+            }
+        }
+    }
+    c.draw(mut b, r)
+}

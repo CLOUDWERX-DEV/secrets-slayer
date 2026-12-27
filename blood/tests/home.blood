@@ -1,0 +1,57 @@
+/// Pretend homes for the tests, and small helpers to look at them.
+namespace slayer.tests
+
+/// The real computer, with everything the program needs.
+pub layer World = {
+    std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, slayer.sql.Lib, slayer.zstd.Zstd,
+    slayer.wipe.Mode, slayer.art.Maths, std.os.ExitCleanup,
+    std.sys.Tty.Live, std.sys.Random.Live, std.sys.Poll.Live
+}
+
+pub fn folder(name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = slayer.path.join(std.sys.temp_dir(), "slayer-test-$name-${std.sys.Process.pid()}")
+    std.sys.Fs.remove_tree(dir) ?? ()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    dir
+}
+
+pub fn gone(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(dir) ?? () }
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(slayer.path.parent(path)) ?? ()
+    std.sys.Fs.write(path, slayer.ascii.owned(std.bytes.of_str(text))) ?? ()
+}
+
+pub fn has(v: [u8], text: str) -> bool { slayer.ascii.contains(v, std.bytes.of_str(text)) }
+
+pub fn look(home: str) -> slayer.Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let rules = slayer.rules.Rules.new([]) ?? return slayer.Report {}
+    slayer.scan.scan(slayer.apps.sources(slayer.apps.detect(.Some(home.clone()), [], [])), .Some(rules), [], slayer.Progress.new())
+}
+
+pub fn hunt(home: str, what: str) -> slayer.Report needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd
+} {
+    let known: Vec<slayer.Secret> = [slayer.Secret.new(std.bytes.of_str(what))]
+    slayer.scan.scan(slayer.apps.sources(slayer.apps.detect(.Some(home.clone()), [], [])), .None, known, slayer.Progress.new())
+}
+
+/// Every finding of a report, by number.
+pub fn all(r: slayer.Report) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.findings.len() { out.push(i) }
+    out
+}
+
+/// The demo's secrets with their names.
+pub fn list(f: slayer.demo.Fakes) -> Vec<(str, str)> {
+    let from = (std.text.find(f.key, "\n") ?? 0) + 1
+    let to = std.text.find(f.key, "\n-----END") ?? f.key.len()
+    [
+        ("github", f.github.clone()), ("openai", f.openai.clone()), ("anthropic", f.anthropic.clone()), ("aws", f.aws.clone()),
+        ("stripe", f.stripe.clone()), ("database", f.database.clone()), ("router", f.router.clone()), ("nas", f.nas.clone()),
+        ("key", f.key[from..to].clone()),
+    ]
+}

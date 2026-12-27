@@ -1,0 +1,25 @@
+namespace slayer.aho
+
+priv fn words(all: [str]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for w in all { out.push(slayer.ascii.owned(w)) }
+    out
+}
+
+test "reports matches inside matches, longest first" {
+    let f = Finder.new(words(["pass", "sshpass", "ss", "word"]), true)
+    let got = ""
+    f.each("SSHpassWord") { m => got.push("${m.word}:${m.start}-${m.end} ") }
+    assert got == "2:0-2 1:0-7 0:3-7 2:5-7 3:7-11 "
+}
+
+test "takes the leftmost, then the longest" {
+    let f = Finder.new(words(["abcd", "ab", "bcdefg", "abcdxyz", "ab"]), false)
+    let a = f.next("zabcdefg", 0) ?? Found { word: 9, start: 0, end: 0 }
+    assert a.word == 0 && a.start == 1 && a.end == 5
+    let b = f.next("zabcdefg", 2) ?? Found { word: 9, start: 0, end: 0 }
+    assert b.word == 2 && b.start == 2 && b.end == 8
+    let c = f.next("abx", 0) ?? Found { word: 9, start: 0, end: 0 }
+    assert c.word == 1 && c.end == 2
+    assert f.next("xyz", 0).is_none()
+}

@@ -1,0 +1,47 @@
+namespace slayer.json
+
+priv fn at(line: str, s: str) -> u64 { slayer.ascii.find(line, s) ?? 9999 }
+
+priv fn path_text(p: Vec<Step>) -> str {
+    let out = ""
+    for s in p {
+        match s {
+            .Key(k) => out.push(".${std.text.from_utf8_lossy(k)}"),
+            .Index(i) => out.push("[$i]"),
+        }
+    }
+    out
+}
+
+test "finds the path to a byte" {
+    let line = r#"{"a":[1,{"b":"x\"y"},{}],"c":{"d":"needle"},"e":[]}"#
+    let .Some(p) = spot(line, at(line, "needle")) else { return }
+    assert path_text(p.path) == ".c.d" && p.in_string
+    let .Some(q) = spot(line, at(line, "y\"")) else { return }
+    assert path_text(q.path) == ".a[1].b"
+    let .Some(r) = spot(line, at(line, "1,")) else { return }
+    assert path_text(r.path) == ".a[0]" && !r.in_string
+}
+
+test "knows signed reasoning" {
+    let sig = ""
+    for _ in 0u64..80 { sig.push("s") }
+    let line = "{\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"abc\",\"signature\":\"$sig\"},{\"type\":\"text\",\"text\":\"def\"}]}}"
+    let .Some(v) = parse(line) else { return }
+    let .Some(a) = spot(line, at(line, "abc")) else { return }
+    let .Some(b) = spot(line, at(line, "def")) else { return }
+    assert is_signed(v, a.path) && !is_signed(v, b.path)
+}
+
+test "reads what serde_json reads and nothing else" {
+    for good in [
+        "{}", " [1, -0.5e+3, 0, true, false, null] ", r#"{"a":"\ud83d\ude00\n"}"#, "\"é\"", "1e308", r#"{"a":1,"a":{"b":[]}}"#,
+    ] {
+        assert parse(good).is_some()
+    }
+    for bad in [
+        "", "{", "[1,]", "{\"a\":1,}", "01", "1.", ".5", "+1", "1e999", "\"\t\"", r#""\ud83d""#, r#""\x""#, "tru", "{} {}", "{a:1}", "[1 2]", "-",
+    ] {
+        assert parse(bad).is_none()
+    }
+}

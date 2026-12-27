@@ -1,0 +1,229 @@
+/// Reads the settings file, and says where a mistake is.
+namespace slayer.settings
+
+pub struct Settings {
+    /// Apps that are switched off, by id.
+    pub off: Vec<str> = []
+    /// 0 is a clean blade, 3 is a massacre.
+    pub gore: u64 = 2
+    pub motion: bool = true
+    /// The command that opens a log. Empty follows $VISUAL, $EDITOR, then the desktop.
+    pub editor: str = ""
+    /// Fingerprints of values that aren't secrets. Never the values.
+    pub ignored: Vec<str> = []
+    pub salt: str = ""
+    /// Copies slain so far, on this computer.
+    pub body_count: u64 = 0
+    pub apps: Vec<slayer.apps.CustomApp> = []
+    pub rules: Vec<slayer.rules.CustomRule> = []
+}
+
+/// A mistake, and the bytes it's at.
+priv struct Oops { from: u64, to: u64, what: str }
+
+priv const FIELDS: str = "`off`, `gore`, `motion`, `editor`, `ignored`, `salt`, `body_count`, `app`, `rule`"
+
+/// One setting as it stands in the file: its name, and where the name and the value are.
+priv struct Entry { name: str, key: toml.Span, at: toml.Span, value: toml.CstValue, dotted: bool }
+
+/// One table: a `[[app]]` with what's below it, or one written in braces.
+priv struct Block { at: toml.Span, entries: Vec<Entry> }
+
+priv fn oops(at: toml.Span, what: str) -> Oops { Oops { from: at.start, to: at.end, what: what.clone() } }
+
+priv fn slice(text: str, at: toml.Span) -> str { std.text.from_utf8_lossy(std.bytes.of_str(text)[at.start..at.end]) }
+
+/// The value written at a place in the file.
+priv fn value(text: str, at: toml.Span) -> toml.Value fails { Oops } {
+    let v = try { toml.parse("v = ${slice(text, at)}")? } catch { toml.Error { msg, .. } => fail oops(at, msg) }
+    let .Some(x) = v.get("v") else { fail oops(at, "expected a value") }
+    x
+}
+
+priv fn kind(v: toml.Value) -> str {
+    match v {
+        .Str { v: s } => "invalid type: string ${slayer.show.quoted(s)}",
+        .Int { v: n } => "invalid type: integer `$n`",
+        .Float { v: x } => "invalid type: floating point `${if "$x".contains(".") { "$x" } else { "$x.0" }}`",
+        .Bool { v: b } => "invalid type: boolean `$b`",
+        .DateTime { .. } | .Table { .. } => "invalid type: map",
+        .Array { .. } => "invalid type: sequence",
+    }
+}
+
+priv fn text_of(text: str, at: toml.Span) -> str fails { Oops } {
+    let v = value(text, at)?
+    if v is .Str { v: s } { s.clone() } else { fail oops(at, "${kind(v)}, expected a string") }
+}
+
+priv fn number_of(text: str, at: toml.Span, most: i64, name: str) -> u64 fails { Oops } {
+    let v = value(text, at)?
+    if v is .Int { v: n } {
+        if n < 0 || n > most { fail oops(at, "invalid value: integer `$n`, expected $name") }
+        return n.to_u64()
+    }
+    fail oops(at, "${kind(v)}, expected $name")
+}
+
+priv fn bool_of(text: str, at: toml.Span) -> bool fails { Oops } {
+    let v = value(text, at)?
+    if v is .Bool { v: b } { b } else { fail oops(at, "${kind(v)}, expected a boolean") }
+}
+
+priv fn list_of(text: str, e: Entry) -> Vec<str> fails { Oops } {
+    if e.dotted { fail oops(e.key, "invalid type: map, expected a sequence") }
+    if e.value is .Array { arr } {
+        let out: Vec<str> = []
+        for x in arr.items { out.push(text_of(text, x.value_span)?) }
+        return out
+    }
+    fail oops(e.at, "${kind(value(text, e.at)?)}, expected a sequence")
+}
+
+priv fn entries_of(items: Vec<toml.Item>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in items {
+        if i is .Entry { entry } {
+            out.push(Entry {
+                name: entry.keys[0].name.clone(),
+                key: entry.keys[0].span,
+                at: entry.value_span,
+                value: entry.value.clone(),
+                dotted: entry.keys.len() > 1,
+            })
+        }
+    }
+    out
+}
+
+/// The tables of a list like `[[app]]`, however it's written.
+priv fn blocks(text: str, doc: toml.CstDoc, name: str, all: Vec<Entry>) -> Vec<Block> fails { Oops } {
+    let out: Vec<Block> = []
+    for s in doc.sections {
+        if s.header_keys.is_empty() || s.header_keys[0].name != name { continue }
+        let line = slice(text, s.header_line_span)
+        let from = s.header_line_span.start + (std.text.find(line, "[") ?? 0)
+        let to = s.header_keys[s.header_keys.len() - 1].span.end
+        while to < text.len() && text.byte(to) != ']' { to += 1 }
+        to += if s.kind is .ArrayTable { 2 } else { 1 }
+        let at = toml.Span { start: from, end: to }
+        if !(s.kind is .ArrayTable) { fail oops(at, "invalid type: map, expected a sequence") }
+        out.push(Block { at, entries: entries_of(s.items) })
+    }
+    for e in all {
+        if e.name != name { continue }
+        if e.dotted { fail oops(e.key, "invalid type: map, expected a sequence") }
+        let .Array { arr } = e.value else { fail oops(e.at, "${kind(value(text, e.at)?)}, expected a sequence") }
+        for x in arr.items {
+            let .InlineTable { table } = x.value else {
+                fail oops(x.value_span, "${kind(value(text, x.value_span)?)}, expected struct ${if name == "app" { "CustomApp" } else { "CustomRule" }}")
+            }
+            let inside: Vec<Entry> = []
+            for i in table.entries {
+                inside.push(Entry {
+                    name: i.keys[0].name.clone(),
+                    key: i.keys[0].span,
+                    at: i.value_span,
+                    value: i.value.clone(),
+                    dotted: i.keys.len() > 1,
+                })
+            }
+            out.push(Block { at: x.value_span, entries: inside })
+        }
+    }
+    out
+}
+
+priv fn pick(b: Block, name: str) -> Entry fails { Oops } {
+    for e in b.entries {
+        if e.name == name { return e.clone() }
+    }
+    fail oops(b.at, "missing field `$name`")
+}
+
+/// Reads the settings, going through them by name, so the first mistake reported is always the same one.
+priv fn settle(text: str, doc: toml.CstDoc) -> Settings fails { Oops } {
+    let s = Settings {}
+    let all: Vec<Entry> = []
+    let names: Vec<(str, toml.Span)> = []
+    for x in doc.sections {
+        if x.header_keys.is_empty() {
+            for e in entries_of(x.items) {
+                names.push((e.name.clone(), e.key))
+                all.push(e.clone())
+            }
+        } else {
+            names.push((x.header_keys[0].name.clone(), x.header_keys[0].span))
+        }
+    }
+    names.sort_by { a, b => std.text.cmp(a.0, b.0) }
+    names.dedup_by { a, b => a.0 == b.0 }
+    for n in names {
+        let own: Option<Entry> = .None
+        for e in all {
+            if e.name == n.0 { own = .Some(e.clone()) }
+        }
+        match n.0 {
+            "app" => {
+                for b in blocks(text, doc, "app", all)? {
+                    // Fields are looked at by name here too.
+                    if b.entries.len() == 0 { fail oops(b.at, "missing field `name`") }
+                    let name = text_of(text, pick(b, "name")?.at)?
+                    s.apps.push(slayer.apps.CustomApp { name, paths: list_of(text, pick(b, "paths")?)? })
+                }
+            }
+            "rule" => {
+                for b in blocks(text, doc, "rule", all)? {
+                    let name = text_of(text, pick(b, "name")?.at)?
+                    s.rules.push(slayer.rules.CustomRule { name, pattern: text_of(text, pick(b, "pattern")?.at)? })
+                }
+            }
+            "off" | "gore" | "motion" | "editor" | "ignored" | "salt" | "body_count" => {
+                let .Some(e) = own else { fail oops(n.1, "invalid type: map, expected a value") }
+                match n.0 {
+                    "off" => s.off = list_of(text, e)?,
+                    "gore" => s.gore = number_of(text, e.at, 255, "u8")?,
+                    "motion" => s.motion = bool_of(text, e.at)?,
+                    "editor" => s.editor = text_of(text, e.at)?,
+                    "ignored" => s.ignored = list_of(text, e)?,
+                    "salt" => s.salt = text_of(text, e.at)?,
+                    _ => s.body_count = number_of(text, e.at, 0x7fffffffffffffff, "u64")?,
+                }
+            }
+            _ => fail oops(n.1, "unknown field `${n.0}`, expected one of $FIELDS"),
+        }
+    }
+    s
+}
+
+priv fn chars(v: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in v {
+        if b & 0xC0 != 0x80 { n += 1 }
+    }
+    n
+}
+
+/// The line a mistake is on, with a mark under it.
+priv fn drawn(text: str, o: Oops) -> str {
+    let bytes = slayer.ascii.owned(text)
+    let from = slayer.ascii.min(o.from, bytes.len())
+    let (lo, hi) = slayer.feed.line_around(bytes, from)
+    let line = std.bytes.count_byte(bytes.view_of()[..lo], '\n') + 1
+    let column = chars(bytes.view_of()[lo..from]) + 1
+    let end = slayer.ascii.max(slayer.ascii.min(o.to, hi), from)
+    let wide = slayer.ascii.max(end - from, 1)
+    let gap = std.text.repeat(" ", "$line".len())
+    let shown = std.text.from_utf8_lossy(bytes.view_of()[lo..hi])
+    let marks = "${std.text.repeat(" ", column - 1)}${std.text.repeat("^", wide)}"
+    "TOML parse error at line $line, column $column\n$gap |\n$line | $shown\n$gap | $marks\n${o.what}\n"
+}
+
+pub fn read(text: str) -> Settings fails { slayer.Fault } {
+    if slayer.mistake.find(text) is .Some(m) { fail slayer.Fault { text: drawn(text, Oops { from: m.from, to: m.to, what: m.what.clone() }) } }
+    let doc = try {
+        let _ = toml.parse(text)?
+        toml.parse_cst_bytes_with(text, .V1_1)?
+    } catch { e => fail slayer.Fault { text: drawn(text, Oops { from: e.offset, to: e.offset, what: e.msg }) } }
+    try { settle(text, doc)? } catch { e => fail slayer.Fault { text: drawn(text, e) } }
+}

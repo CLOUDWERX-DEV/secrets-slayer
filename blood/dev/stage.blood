@@ -1,0 +1,10 @@
+/// Builds the demo's pretend home in a folder, to look at or to test on.
+///
+///     stage FOLDER
+namespace slayer.dev.stage
+
+fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    provide { slayer.sql.Lib, slayer.zstd.Zstd } {
+        try { let _ = slayer.demo.build(std.os.args()[0])? } catch { slayer.Fault { text } => std.sys.Stdio.eprintln(text) }
+    }
+}

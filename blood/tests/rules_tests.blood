@@ -1,0 +1,107 @@
+/// Fake secrets are put together at run time, so nothing in this repository looks like a leak to a scanner.
+namespace slayer.tests
+
+priv fn made(alphabet: str, n: u64) -> str {
+    let out = ""
+    for i in 0..n { out.push_char(std.text.Char(alphabet.byte((i * 7 + i * i * 3 + 5) % alphabet.len()).to_u32())) }
+    out
+}
+
+priv fn mixed(n: u64) -> str { made("aB3dE5fG7hJ9kL2mN4pQ6rS8tU", n) }
+
+/// What's found, each with its rule.
+priv fn found(r: slayer.rules.Rules, text: str) -> str {
+    let desk = r.desk()
+    let out: Vec<str> = []
+    for h in r.find(mut desk, std.bytes.of_str(text)) { out.push("${text[h.start..h.end]}=${r.list[h.rule].id}") }
+    std.text.join(out, "|")
+}
+
+test "known shapes" {
+    let r = slayer.rules.Rules.new([])?
+    let shapes = [
+        ("anthropic", "sk-ant-api03-", mixed(80)), ("openai", "sk-proj-", mixed(60)), ("github", "ghp_", mixed(36)),
+        ("google", "AIza", mixed(35)), ("aws-id", "AKIA", made("ABCDEFGHJKLMNPQRSTUVWXYZ234567", 16)), ("huggingface", "hf_", mixed(34)),
+        ("stripe", "sk_live_", mixed(24)), ("tailscale", "tskey-auth-", mixed(30)),
+        ("digitalocean", "dop_v1_", made("0f1e2d3c4b5a69788796", 64)), ("npm", "npm_", mixed(36)),
+    ]
+    for s in shapes {
+        let t = "${s.1}${s.2}"
+        let want = "$t=${s.0}"
+        assert found(r, "use $t please") == want
+        assert found(r, "{\"text\":\"line\\n$t\\nnext\"}") == want
+        assert found(r, "{\"env\":\"KEY=\\\"$t\\\"\"}") == want
+    }
+}
+
+test "passwords in settings" {
+    let r = slayer.rules.Rules.new([])?
+    let p = "${mixed(9)}!q"
+    assert found(r, "DB_PASSWORD=$p\n") == "$p=assigned"
+    assert found(r, "{\"password\": \"$p\"}") == "$p=assigned"
+    assert found(r, "{\"a\":\"{\\\"password\\\":\\\"$p\\\"}\"}") == "$p=assigned"
+    assert found(r, "mysql --password=$p -h db") == "$p=assigned"
+    assert found(r, "postgres://app:$p@db.local/x") == "$p=url-password"
+}
+
+test "passwords told in chat" {
+    let r = slayer.rules.Rules.new([])?
+    let odd = "${mixed(8)} & moth71"
+    assert found(r, "sure, the router pass is $odd, log in and look") == "$odd=spoken"
+    let p = "${mixed(9)}9"
+    assert found(r, "my password for the nas is $p. thanks") == "$p=spoken"
+    assert found(r, "password is `$p` ok") == "$p=spoken"
+    assert found(r, "the password is $p & then you restart it") == "$p=spoken"
+    assert found(r, "the password is ## $p ## I think") == "## $p ###=spoken".replace("###", "##")
+}
+
+test "a private key is one secret" {
+    let r = slayer.rules.Rules.new([])?
+    let k = "PRIVATE KEY"
+    let text = "{\"t\":\"-----BEGIN OPENSSH $k-----\\n${mixed(64)}\\n${mixed(40)}\\n-----END OPENSSH $k-----\"}"
+    let desk = r.desk()
+    let hits = r.find(mut desk, std.bytes.of_str(text))
+    assert hits.len() == 1
+    assert r.list[hits[0].rule].id == "private-key"
+}
+
+test "ordinary talk and code stay" {
+    let r = slayer.rules.Rules.new([])?
+    for t in [
+        "the password is required for this step",
+        "password = getPassword()",
+        "const token = await fetchToken(user);",
+        "{\"input_tokens\":123456,\"max_tokens\":8192,\"cache_creation_input_tokens\":99812}",
+        "export API_KEY=$$OPENAI_API_KEY",
+        "api_key: YOUR_API_KEY_HERE",
+        "password: XXXXXXXXXXXX",
+        "https://example.com:8080/path@2x.png",
+        "secret: process.env.SECRET",
+        "sk-learn and task-oriented-dialogue-systems",
+        "token_count: 18273645, password_hash: 9f8e7d6c5b4a39281706",
+        "the api key is stored in your keyring",
+        "passwords: PBKDF2-SHA256, tokens = \"^4.21.0\"",
+        "const token = randomBytes32(16)",
+        "\"credentialID\": \"cred_08a3f61b2c94KqWz\"",
+        "\"element_token\":\"s12345678:9\"",
+        "git@github.com:user/repo.git",
+    ] { assert found(r, t) == "" }
+}
+
+test "your own rules count" {
+    let r = slayer.rules.Rules.new([slayer.rules.CustomRule { name: "ticket", pattern: r"ACME-(\d{6})" }])?
+    assert found(r, "see ACME-123456 now") == "123456=ticket"
+    let why = try {
+        let _ = slayer.rules.Rules.new([slayer.rules.CustomRule { name: "bad", pattern: "a(b" }])?
+        ""
+    } catch { slayer.rules.BadRule { what } => what.clone() }
+    assert why.ends_with("regex parse error:\n    a(b\n     ^\nerror: unclosed group")
+    // Fine in Rust's library, and so here too.
+    assert found(slayer.rules.Rules.new([slayer.rules.CustomRule { name: "twice", pattern: "(?:Q7+)*Z{2}{2}" }])?, "xQ77ZZZZ") == "Q77ZZZZ=twice"
+    // More than the matcher takes in one go.
+    let big = slayer.rules.Rules.new([slayer.rules.CustomRule { name: "big", pattern: "<([ab]{5000,9000})>" }])?
+    for n in [4999u64, 5000, 7000, 9000, 9001] {
+        let v = std.text.repeat("a", n)
+        assert found(big, "<$v>") == (if n < 5000 || n > 9000 { "" } else { "$v=big" })
+    }
+}

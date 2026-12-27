@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# SQLite and zstd, not ours
+c/** linguist-vendored

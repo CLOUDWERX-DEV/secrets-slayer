@@ -1,0 +1,210 @@
+/// What counts as a secret. A quick keyword pass decides where to look, then the patterns decide what's there.
+namespace slayer.rules
+
+@derive(Copy, Eq, Ord)
+pub enum Confidence {
+    Maybe
+    Likely
+    Sure
+}
+
+pub fn Confidence.label(c: Confidence) -> str {
+    match c {
+        .Sure => "sure",
+        .Likely => "likely",
+        .Maybe => "maybe",
+    }
+}
+
+@derive(Copy)
+pub struct Hit {
+    pub start: u64
+    pub end: u64
+    /// Its number in `Rules.list`.
+    pub rule: u64
+    pub confidence: Confidence
+}
+
+pub struct Rule {
+    pub id: str
+    pub name: str
+    pub confidence: Confidence
+    pub prefix: u64
+    pub revoke: str
+    priv pattern: Option<regex.Pike>
+}
+
+/// A rule the person added to their settings file.
+pub struct CustomRule {
+    pub name: str
+    pub pattern: str
+}
+
+pub struct Rules {
+    pub list: Vec<Rule>
+    priv keywords: slayer.flat.Flat
+    /// Which rule each keyword belongs to. None is the guesswork.
+    priv owner: Vec<Option<u64>>
+    priv guesser: slayer.guess.Guesser
+    priv guessed: u64
+    priv first_custom: u64
+}
+
+/// Room for the matchers to work in. One per thread.
+pub struct Desk {
+    /// Made when a pattern is first needed, because most files need none.
+    priv works: Vec<Option<regex.PikeWork>>
+    priv guess: slayer.guess.Desk
+}
+
+/// A pattern that can't be read.
+pub struct BadRule { pub what: str }
+
+/// The longest secret the patterns look for (a private key), and so how much two pieces of a file have to overlap.
+pub const REACH: u64 = 24576
+priv const LEAD: u64 = 96
+
+priv fn compile(what: str, pattern: str) -> regex.Pike fails { BadRule } {
+    try { regex.pike_unicode(slayer.blame.plain(pattern))? } catch {
+        regex.Refused { from, to, why } => {
+            fail BadRule { what: "$what: ${slayer.blame.explain(pattern, from, to, why)}" }
+        }
+    }
+}
+
+pub fn Rules.new(custom: Vec<CustomRule>) -> Rules fails { BadRule } {
+    let list: Vec<Rule> = []
+    let words: Vec<Vec<u8>> = []
+    let owner: Vec<Option<u64>> = []
+    for t in slayer.tokens.SHAPES {
+        for k in t.keywords.split(" | ") {
+            words.push(slayer.ascii.owned(k))
+            owner.push(.Some(list.len()))
+        }
+        list.push(Rule {
+            id: t.id.clone(), name: t.name.clone(), confidence: t.confidence, prefix: t.prefix, revoke: t.revoke.clone(),
+            pattern: .Some(compile(t.id, t.pattern)?),
+        })
+    }
+    let guessed = list.len()
+    list.push(Rule { id: "assigned", name: "Password in a setting", confidence: .Likely, prefix: 0, revoke: "", pattern: .None })
+    list.push(Rule { id: "spoken", name: "Password told in chat", confidence: .Likely, prefix: 0, revoke: "", pattern: .None })
+    for k in slayer.guess.KEYWORDS {
+        words.push(slayer.ascii.owned(k))
+        owner.push(.None)
+    }
+    let first_custom = list.len()
+    for c in custom {
+        let pattern = compile("the pattern of your rule ${slayer.show.quoted(c.name)}", c.pattern)?
+        list.push(Rule {
+            id: c.name.clone(), name: c.name.clone(), confidence: .Sure, prefix: 0, revoke: "", pattern: .Some(pattern),
+        })
+    }
+    let guesser = try { slayer.guess.Guesser.new()? } catch { regex.Refused { .. } => fail BadRule { what: "guess" } }
+    Rules { list, keywords: slayer.flat.Flat.new(words, true), owner, guesser, guessed, first_custom }
+}
+
+pub fn Rules.desk(r: Rules) -> Desk {
+    let works: Vec<Option<regex.PikeWork>> = []
+    for _ in r.list { works.push(.None) }
+    Desk { works, guess: r.guesser.desk() }
+}
+
+pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
+    for i in 0..r.list.len() {
+        if r.list[i].id == id { return r.list.get_view(i) }
+    }
+    .None
+}
+
+/// How many keywords there are in a piece of text.
+pub fn Rules.count(r: Rules, buf: [u8]) -> u64 {
+    let n: u64 = 0
+    r.keywords.each(buf) { _ => n += 1 }
+    n
+}
+
+/// Every secret in a piece of text, without overlaps, in order.
+pub fn Rules.find(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> { r.search(mut desk, buf, true) }
+
+/// The same without skipping the addresses that can't have a login in them. For the tests.
+pub fn Rules.find_slowly(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> { r.search(mut desk, buf, false) }
+
+priv fn Rules.search(r: Rules, mut desk: Desk, buf: [u8], quick: bool) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    // The last place each rule already looked at, so a repeated keyword doesn't search the same text again.
+    let seen: Vec<u64> = Vec.filled(r.list.len(), 0)
+    let guessed: u64 = 0
+    let logins = slayer.quick.Logins.new()
+    r.keywords.each(buf) { k =>
+        if r.owner[k.word] is .Some(i) {
+            if k.end > seen[i] && !(quick && r.list[i].id == "url-password" && !logins.worth(buf, k.end)) {
+                let lo = slayer.ascii.max(slayer.ascii.less(k.start, LEAD), seen[i])
+                let reach: u64 = if r.list[i].id == "private-key" { REACH - LEAD } else { 4096 }
+                let hi = slayer.ascii.min(buf.len(), k.end + reach)
+                seen[i] = slayer.ascii.max(shape(r, i, mut desk, buf, lo, hi, mut hits), k.end)
+            }
+        } else if k.start >= guessed {
+            let hi = slayer.ascii.min(buf.len(), k.end + 160)
+            r.guesser.around(mut desk.guess, buf, slayer.ascii.max(guessed, slayer.ascii.less(k.start, 64)), hi, r.guessed, mut hits)
+            guessed = k.end + 1
+        }
+    }
+    for i in r.first_custom..r.list.len() {
+        let _ = shape(r, i, mut desk, buf, 0, buf.len(), mut hits)
+    }
+    settle(move hits)
+}
+
+/// Runs one pattern over part of the text, and says how far it got.
+priv fn shape(r: Rules, i: u64, mut desk: Desk, buf: [u8], lo: u64, hi: u64, mut hits: Vec<Hit>) -> u64 {
+    let far: u64 = 0
+    let .Some(p) = r.list[i].pattern else { return hi }
+    let id: view str = r.list[i].id
+    // The person's own patterns, and private keys, are taken at their word.
+    let trusted = r.list[i].confidence == .Sure && r.list[i].prefix == 0 && r.list[i].revoke.is_empty()
+    // These have to look random too, because the shape alone is too common.
+    let common = id == "sk-key" || id == "crates" || id == "bearer"
+    let work = std.mem.replace(mut desk.works[i], Option<regex.PikeWork>.None) ?? p.work()
+    let all_found = regex.captures_all_bytes(p, mut work, buf[lo..hi])
+    desk.works[i] = .Some(work)
+    for c in all_found.view_of() {
+        let .Some(all) = c.get(0) else { continue }
+        let whole = c.get(1).is_none()
+        let m = c.get(1) ?? all
+        let (start, end) = (lo + m.lo, lo + m.hi)
+        if start == end { continue }
+        if whole && !trusted && !(slayer.escape.word_edge_before(buf, start) && slayer.escape.word_edge_after(buf, end)) { continue }
+        let v = buf[start..end]
+        let body = v[slayer.ascii.min(r.list[i].prefix, v.len())..]
+        let fake = slayer.judge.is_masked(v) || (!trusted && slayer.judge.is_stand_in(body))
+        let weak = common && (!slayer.judge.is_distinct(v) || slayer.judge.is_code(v))
+        let code = id == "url-password" && slayer.judge.is_code(v)
+        if !fake && !weak && !code { hits.push(Hit { start, end, rule: i, confidence: r.list[i].confidence }) }
+        far = lo + all.hi
+    }
+    far
+}
+
+/// Keeps the best of any hits that overlap: the surest, then the longest.
+priv fn settle(move hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by { a, b =>
+        if a.confidence != b.confidence {
+            b.confidence.cmp(a.confidence)
+        } else if a.end - a.start != b.end - b.start {
+            (b.end - b.start).cmp(a.end - a.start)
+        } else {
+            a.start.cmp(b.start)
+        }
+    }
+    let kept: Vec<Hit> = []
+    for h in hits {
+        let clear = true
+        for k in kept {
+            if h.start < k.end && k.start < h.end { clear = false }
+        }
+        if clear { kept.push(h) }
+    }
+    kept.sort_by { a, b => a.start.cmp(b.start) }
+    kept
+}

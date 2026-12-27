@@ -1,0 +1,353 @@
+/// Finds out where in a JSON record a byte sits, and whether two records have the same shape. Text is only measured, so
+/// no secret is copied along.
+namespace slayer.json
+
+pub enum Step {
+    Key(Vec<u8>)
+    Index(u64)
+}
+
+pub struct Spot {
+    pub path: Vec<Step>
+    pub in_string: bool
+}
+
+/// Walks the record up to `at` and says which value it's in. None when the record isn't JSON.
+pub fn spot(line: [u8], at: u64) -> Option<Spot> {
+    let path: Vec<Step> = []
+    // For every open object or list: true for an object.
+    let open: Vec<bool> = []
+    let key_next = false
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line[i]
+        if c == '"' {
+            let .Some(end) = string_end(line, i + 1) else { return .None }
+            if at > i && at < end { return .Some(Spot { path, in_string: true }) }
+            if key_next {
+                if open.is_empty() { return .None }
+                if open[open.len() - 1] {
+                    let .Some(key) = slayer.jsonstr.unescape(line[i + 1..end]) else { return .None }
+                    path.push(.Key(key))
+                    key_next = false
+                }
+            }
+            i = end
+        } else if c == '{' || c == '[' {
+            open.push(c == '{')
+            key_next = c == '{'
+            if c == '[' { path.push(.Index(0)) }
+        } else if c == '}' || c == ']' {
+            if open.is_empty() { return .None }
+            open.truncate(open.len() - 1)
+            // An empty object never pushed a key.
+            if (c == ']' || !key_next) && !path.is_empty() { path.truncate(path.len() - 1) }
+            key_next = false
+        } else if c == ',' {
+            if open.is_empty() { return .None }
+            if open[open.len() - 1] {
+                if !path.is_empty() { path.truncate(path.len() - 1) }
+                key_next = true
+            } else if !path.is_empty() {
+                let last = path.len() - 1
+                if path[last] is .Index(n) { path[last] = .Index(n + 1) }
+            }
+        }
+        if i >= at { return .Some(Spot { path, in_string: false }) }
+        i += 1
+    }
+    .None
+}
+
+priv fn string_end(line: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i < line.len() {
+        if line[i] == '"' { return .Some(i) }
+        i += if line[i] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv const MACHINE: [str; 9] = [
+    "signature", "thinkingSignature", "encrypted_content", "hash", "contentHash", "uuid", "parentUuid", "sessionId", "blob",
+]
+
+/// Machine text that only looks like it holds something: signatures, encrypted blobs, images, hashes.
+pub fn is_machine_text(path: Vec<Step>) -> bool {
+    let i = path.len()
+    let sourced = false
+    let last: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        if path[i] is .Key(k) {
+            if last.is_none() { last = .Some(i) }
+            if slayer.ascii.same(k, "source") { sourced = true }
+        }
+    }
+    let .Some(at) = last else { return false }
+    if path[at] is .Key(k) {
+        for m in MACHINE {
+            if slayer.ascii.same(k, m) { return true }
+        }
+        return sourced && slayer.ascii.same(k, "data")
+    }
+    false
+}
+
+/// A record that was read. Objects are in the order of their keys, and text is only a length.
+pub enum Value {
+    Null
+    Bool(bool)
+    Num(Vec<u8>)
+    Text(u64)
+    List(Vec<Value>)
+    Object(Vec<Field>)
+}
+
+pub struct Field { pub key: Vec<u8>, pub value: Value }
+
+@derive(Copy)
+priv struct Bad {}
+
+@derive(Copy)
+priv struct Reader { at: u64 = 0, depth: u64 = 0 }
+
+/// Reads a whole record, as strictly as serde_json.
+pub fn parse(d: [u8]) -> Option<Value> {
+    try {
+        let r = Reader {}
+        let v = value(d, mut r)?
+        skip(d, mut r)
+        if r.at == d.len() { .Some(v) } else { .None }
+    } catch { Bad {} => .None }
+}
+
+priv fn skip(d: [u8], mut r: Reader) {
+    while r.at < d.len() && (d[r.at] == ' ' || d[r.at] == '\n' || d[r.at] == '\t' || d[r.at] == '\r') { r.at += 1 }
+}
+
+priv fn word(d: [u8], mut r: Reader, w: str) fails { Bad } {
+    if !slayer.ascii.starts_with(d[r.at..], w) { fail Bad {} }
+    r.at += w.len()
+}
+
+priv fn deeper(mut r: Reader) fails { Bad } {
+    r.depth += 1
+    r.at += 1
+    if r.depth >= 128 { fail Bad {} }
+}
+
+priv fn value(d: [u8], mut r: Reader) -> Value fails { Bad } {
+    skip(d, mut r)
+    if r.at >= d.len() { fail Bad {} }
+    let c = d[r.at]
+    if c == '"' {
+        let (lo, hi) = text(d, mut r)?
+        let plain = !slayer.ascii.has(d[lo..hi], '\\')
+        if plain && ordinary(d[lo..hi]) { return .Text(hi - lo) }
+        let .Some(t) = slayer.jsonstr.unescape(d[lo..hi]) else { fail Bad {} }
+        return .Text(t.len())
+    }
+    if c == '{' { return object(d, mut r)? }
+    if c == '[' { return list(d, mut r)? }
+    if c == 't' {
+        word(d, mut r, "true")?
+        return .Bool(true)
+    }
+    if c == 'f' {
+        word(d, mut r, "false")?
+        return .Bool(false)
+    }
+    if c == 'n' {
+        word(d, mut r, "null")?
+        return .Null
+    }
+    number(d, mut r)?
+}
+
+priv fn ordinary(v: [u8]) -> bool {
+    for b in v {
+        if b < 32 { return false }
+    }
+    std.bytes.is_valid_utf8(v)
+}
+
+/// Where the inside of a string starts and ends.
+priv fn text(d: [u8], mut r: Reader) -> (u64, u64) fails { Bad } {
+    let lo = r.at + 1
+    let .Some(hi) = string_end(d, lo) else { fail Bad {} }
+    r.at = hi + 1
+    (lo, hi)
+}
+
+priv fn list(d: [u8], mut r: Reader) -> Value fails { Bad } {
+    deeper(mut r)?
+    let out: Vec<Value> = []
+    skip(d, mut r)
+    if r.at < d.len() && d[r.at] == ']' {
+        r.at += 1
+        r.depth -= 1
+        return .List(out)
+    }
+    while true {
+        out.push(value(d, mut r)?)
+        skip(d, mut r)
+        if r.at >= d.len() { fail Bad {} }
+        let c = d[r.at]
+        r.at += 1
+        if c == ']' { break }
+        if c != ',' { fail Bad {} }
+    }
+    r.depth -= 1
+    .List(out)
+}
+
+priv fn object(d: [u8], mut r: Reader) -> Value fails { Bad } {
+    deeper(mut r)?
+    let out: Vec<Field> = []
+    skip(d, mut r)
+    if r.at < d.len() && d[r.at] == '}' {
+        r.at += 1
+        r.depth -= 1
+        return .Object(out)
+    }
+    while true {
+        skip(d, mut r)
+        if r.at >= d.len() || d[r.at] != '"' { fail Bad {} }
+        let (lo, hi) = text(d, mut r)?
+        let .Some(key) = slayer.jsonstr.unescape(d[lo..hi]) else { fail Bad {} }
+        skip(d, mut r)
+        if r.at >= d.len() || d[r.at] != ':' { fail Bad {} }
+        r.at += 1
+        put(mut out, key, value(d, mut r)?)
+        skip(d, mut r)
+        if r.at >= d.len() { fail Bad {} }
+        let c = d[r.at]
+        r.at += 1
+        if c == '}' { break }
+        if c != ',' { fail Bad {} }
+    }
+    r.depth -= 1
+    .Object(out)
+}
+
+/// Keeps the fields sorted. A key that comes twice counts once, with its last value.
+priv fn put(mut out: Vec<Field>, move key: Vec<u8>, move value: Value) {
+    let (lo, hi) = (0u64, out.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match std.bytes.cmp(out[mid].key, key) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => {
+                out[mid].value = value
+                return
+            }
+        }
+    }
+    out.insert(lo, Field { key, value }) ?? ()
+}
+
+priv fn digits(d: [u8], mut r: Reader) fails { Bad } {
+    let from = r.at
+    while r.at < d.len() && slayer.ascii.is_digit(d[r.at]) { r.at += 1 }
+    if r.at == from { fail Bad {} }
+}
+
+priv fn number(d: [u8], mut r: Reader) -> Value fails { Bad } {
+    let from = r.at
+    if d[r.at] == '-' { r.at += 1 }
+    if r.at < d.len() && d[r.at] == '0' { r.at += 1 } else { digits(d, mut r)? }
+    // A number can't go on after a leading zero.
+    if r.at < d.len() && slayer.ascii.is_digit(d[r.at]) { fail Bad {} }
+    if r.at < d.len() && d[r.at] == '.' {
+        r.at += 1
+        digits(d, mut r)?
+    }
+    if r.at < d.len() && (d[r.at] == 'e' || d[r.at] == 'E') {
+        r.at += 1
+        if r.at < d.len() && (d[r.at] == '+' || d[r.at] == '-') { r.at += 1 }
+        digits(d, mut r)?
+        let f = std.num.parse_f64(std.text.from_utf8_lossy(d[from..r.at])) ?? 0.0
+        if f > std.f64.MAX || f < -std.f64.MAX { fail Bad {} }
+    }
+    .Num(slayer.ascii.owned(d[from..r.at]))
+}
+
+priv const SEALS: [str; 4] = ["signature", "thinkingSignature", "encrypted_content", "reasoningEncryptedContent"]
+
+priv fn is_seal(f: Field) -> bool {
+    if f.value is .Text(n) && n >= 64 {
+        for s in SEALS {
+            if slayer.ascii.same(f.key, s) { return true }
+        }
+    }
+    false
+}
+
+priv fn has_seal(v: Value, depth: u64) -> bool {
+    if v is .Object(o) {
+        for f in o {
+            if is_seal(f) || (depth > 0 && has_seal(f.value, depth - 1)) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a block of reasoning has a signature over it: beside the text, or in the block's metadata.
+priv fn is_sealed(fields: Vec<Field>) -> bool {
+    for f in fields {
+        if is_seal(f) { return true }
+        for m in ["metadata", "providerMetadata", "state"] {
+            if slayer.ascii.same(f.key, m) && has_seal(f.value, 2) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the text at `path` belongs to signed reasoning.
+pub fn is_signed(record: Value, path: [Step]) -> bool {
+    if path.is_empty() { return false }
+    match path[0] {
+        .Index(i) => {
+            if record is .List(l) && i < l.len() { is_signed(l[i], path[1..]) } else { false }
+        }
+        .Key(k) => {
+            if record is .Object(o) {
+                for word in ["thinking", "text", "reasoning", "summary"] {
+                    if slayer.ascii.same(k, word) && is_sealed(o) { return true }
+                }
+                for f in o {
+                    if slayer.ascii.same(f.key, k) { return is_signed(f.value, path[1..]) }
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Same keys, same lists, same types, same numbers: only text may differ, and only in what it says.
+pub fn same_shape(a: Value, b: Value) -> bool {
+    match a {
+        .Object(x) => {
+            let .Object(y) = b else { return false }
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() {
+                if !same_shape(x[i].value, y[i].value) { return false }
+            }
+            true
+        }
+        .List(x) => {
+            let .List(y) = b else { return false }
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() {
+                if !same_shape(x[i], y[i]) { return false }
+            }
+            true
+        }
+        .Text(_) => b is .Text(_),
+        .Null => b is .Null,
+        .Bool(p) => if b is .Bool(q) { p == q } else { false },
+        .Num(p) => if b is .Num(q) { slayer.ascii.same(p, q) } else { false },
+    }
+}

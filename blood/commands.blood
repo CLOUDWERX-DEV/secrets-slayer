@@ -1,0 +1,354 @@
+/// The commands that print and leave, for scripts and quick looks.
+namespace slayer.commands
+
+priv fn choose(c: slayer.config.Config, names: Vec<str>) -> Vec<slayer.apps.App> needs { std.sys.Env, std.sys.Fs } fails { slayer.Fault } {
+    let list = c.detect()
+    if names.is_empty() { return list }
+    let on: Vec<bool> = Vec.filled(list.len(), false)
+    for n in names {
+        let at: Option<u64> = .None
+        let ids: Vec<str> = []
+        for i in 0..list.len() {
+            ids.push(list[i].id.clone())
+            if at.is_none() && list[i].id == n { at = .Some(i) }
+        }
+        let .Some(i) = at else {
+            fail slayer.Fault { text: "there's no app called ${slayer.show.quoted(n)}. Pick from: ${std.text.join(ids, ", ")}" }
+        }
+        if !list[i].installed { fail slayer.Fault { text: "${list[i].name} has no logs on this computer" } }
+        for k in 0..list.len() {
+            if list[k].id == n { on[k] = true }
+        }
+    }
+    for i in 0..list.len() { list[i].on = on[i] }
+    list
+}
+
+/// Scans, with a bar that shows how far it is when somebody is watching.
+priv fn watched(
+    what: str,
+    quiet: bool,
+    move sources: Vec<slayer.apps.Source>,
+    rules: Option<slayer.rules.Rules>,
+    known: Vec<slayer.Secret>,
+) -> slayer.Report needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let p = slayer.Progress.new()
+    if quiet || !std.sys.Stdio.is_tty(2) { return slayer.scan.scan(move sources, rules, known, p) }
+    let over = std.sync.Atomic.new(false)
+    scope {
+        let job = fork {
+            let r = slayer.scan.scan(sources.clone(), rules, known, p)
+            over.store(true, .Release)
+            r
+        }
+        while !over.load(.Acquire) {
+            let share = p.share()
+            if share > 1.0 { share = 1.0 }
+            let n = (share * 24.0).to_u64()
+            let bar = "${std.text.repeat("█", n)}${std.text.repeat("░", 24 - n)}"
+            let line = "\r  $what $bar ${slayer.term.right(slayer.term.decimal(share * 100.0, 0), 3)}%  ${p.found.load(.Relaxed)} seen "
+            std.sys.Stdio.write_err_bytes(slayer.ascii.owned(line)) ?? ()
+            std.tasks.sleep(std.time.millis(80)) ?? ()
+        }
+        std.sys.Stdio.write_err_bytes(slayer.ascii.owned("\r\u{1b}[2K")) ?? ()
+        std.tasks.Task.join_ok(move job)
+    }
+}
+
+priv fn least(word: str) -> slayer.rules.Confidence {
+    match word {
+        "sure" => .Sure,
+        "maybe" => .Maybe,
+        _ => .Likely,
+    }
+}
+
+priv fn copies(r: slayer.Report) -> u64 {
+    let n: u64 = 0
+    for f in r.findings { n += f.places.len() }
+    n
+}
+
+priv fn table(r: slayer.Report, apps: Vec<slayer.apps.App>, places: bool) needs { std.sys.Stdio, std.sys.Env } {
+    for f in r.findings {
+        let who: Vec<str> = []
+        for p in f.places {
+            let name = apps[r.sources[p.source].app].name.clone()
+            if who.is_empty() || who[who.len() - 1] != name { who.push(name) }
+        }
+        let cursed = if f.cursed() > 0 { slayer.term.dim("  (${f.cursed()} cursed)") } else { "" }
+        let name = slayer.term.left(slayer.term.bone(f.name), 28)
+        let seen = slayer.term.left(f.preview(), 20)
+        let count = slayer.term.right(slayer.term.plural(f.places.len(), "copy", "copies"), 12)
+        slayer.term.say("  ${slayer.term.red("†")} $name $seen $count  ${slayer.term.dim(std.text.join(who, ", "))}$cursed")
+        if f.elsewhere > 0 {
+            let more = slayer.term.plural(f.elsewhere, "more place", "more places")
+            let text = "left out $more where it looks like an ordinary word. If it's a real secret, use `slayer hunt`."
+            slayer.term.say("      ${slayer.term.dim(text)}")
+        }
+        if !places { continue }
+        for p in f.places {
+            let at = if p.line > 0 { ":${p.line}" } else { "" }
+            let why = if p.cursed is .Some(w) { slayer.term.dim("  cursed: ${w.why()}") } else { "" }
+            slayer.term.say("      ${slayer.path.short(r.sources[p.source].path)}$at$why")
+        }
+    }
+}
+
+priv fn troubles(r: slayer.Report, list: Vec<slayer.apps.App>) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    for t in r.trouble { slayer.term.warn("  ${slayer.term.red("couldn't read")} $t") }
+    let sealed = slayer.apps.sealed(list)
+    if sealed > 0 {
+        let chats = slayer.term.plural(sealed, "chat", "chats")
+        slayer.term.warn("  ${slayer.term.dim("$chats from older Antigravity versions are encrypted, so nobody can look inside them.")}")
+    }
+}
+
+priv fn t(s: str) -> slayer.record.J { slayer.record.J.Text(s.clone()) }
+
+priv fn n(x: u64) -> slayer.record.J { slayer.record.J.Num(x) }
+
+priv fn as_json(r: slayer.Report, apps: Vec<slayer.apps.App>) -> slayer.record.J {
+    let findings: Vec<slayer.record.J> = []
+    for f in r.findings {
+        let places: Vec<slayer.record.J> = []
+        for p in f.places {
+            let s: view slayer.apps.Source = r.sources[p.source]
+            let cursed = if p.cursed is .Some(w) { t(w.why()) } else { slayer.record.J.Null }
+            places.push(slayer.record.J.Object([
+                ("app", t(apps[s.app].id)), ("file", t(s.path)), ("what", t(s.what)), ("line", n(p.line)), ("cursed", cursed),
+            ]))
+        }
+        findings.push(slayer.record.J.Object([
+            ("rule", t(f.rule)), ("name", t(f.name)), ("confidence", t(f.confidence.label())), ("length", n(f.secret.len())),
+            ("revoke", t(f.revoke)), ("copies", n(f.places.len())), ("left_out", n(f.elsewhere)),
+            ("places", slayer.record.J.List(places)),
+        ]))
+    }
+    let trouble: Vec<slayer.record.J> = []
+    for x in r.trouble { trouble.push(t(x)) }
+    slayer.record.J.Object([
+        ("files", n(r.sources.len())), ("bytes", n(r.bytes)), ("seconds", slayer.record.J.Real(r.took_ns.to_f64() / 1000000000.0)),
+        ("findings", slayer.record.J.List(findings)), ("trouble", slayer.record.J.List(trouble)),
+    ])
+}
+
+pub fn scan(c: slayer.config.Config, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd
+} fails { slayer.Fault } {
+    let list = choose(c, a.all("app"))?
+    let rules = c.rules()?
+    let r = watched("hunting", a.has("json"), slayer.apps.sources(list), .Some(rules), [])
+    let ignored = c.drop_ignored(mut r)
+    let floor = least(a.value("least") ?? "")
+    let all = r.findings.len()
+    r.findings.retain { f => f.confidence >= floor }
+    let faint = all - r.findings.len()
+    let code: u8 = if a.has("check") && !r.findings.is_empty() { 1 } else { 0 }
+    if a.has("json") {
+        slayer.term.say(as_json(r, list).pretty())
+        return code
+    }
+    table(r, list, a.has("places"))
+    troubles(r, list)
+    let secrets = slayer.term.red(slayer.term.plural(r.findings.len(), "secret", "secrets"))
+    let places = slayer.term.plural(copies(r), "place", "places")
+    let logs = slayer.term.plural(r.sources.len(), "log", "logs")
+    let size = slayer.term.decimal(r.bytes.to_f64() / 1000000.0, 0)
+    let time = slayer.term.decimal(r.took_ns.to_f64() / 1000000000.0, 1)
+    slayer.term.say("\n  $secrets in $places  ${slayer.term.dim("($logs, $size MB, ${time}s)")}")
+    if faint > 0 { slayer.term.say("  ${slayer.term.dim("$faint more it isn't sure about: add --least maybe")}") }
+    if ignored > 0 { slayer.term.say("  ${slayer.term.dim("$ignored ignored")}") }
+    code
+}
+
+pub fn slay(mut c: slayer.config.Config, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} fails { slayer.Fault } {
+    let list = choose(c, a.all("app"))?
+    let rules = c.rules()?
+    let r = watched("hunting", false, slayer.apps.sources(list), .Some(rules), [])
+    let _ = c.drop_ignored(mut r)
+    let floor = least(a.value("least") ?? "")
+    r.findings.retain { f => f.confidence >= floor }
+    finish(mut c, r, list, a)?
+}
+
+pub fn hunt(mut c: slayer.config.Config, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} fails { slayer.Fault } {
+    let list = choose(c, a.all("app"))?
+    let known = prey(a)?
+    let r = watched("hunting", false, slayer.apps.sources(list), .None, known)
+    finish(mut c, r, list, a)?
+}
+
+priv fn as_text(v: [u8], what: str) -> str fails { slayer.Fault } {
+    try { std.text.from_utf8_slice(v)? } catch { std.Malformed { .. } => fail slayer.Fault { text: "${what}stream did not contain valid UTF-8" } }
+}
+
+/// The values to hunt. Too short ones would match half of every chat, so they're refused.
+priv fn prey(a: slayer.args.Asked) -> Vec<slayer.Secret> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Process } fails { slayer.Fault } {
+    let file = a.value("env")
+    let text = if file is .Some(path) {
+        let bytes = try { std.sys.Fs.read(path)? } catch { e => fail slayer.io_context(path, e) }
+        as_text(bytes, "$path: ")?
+    } else if a.has("stdin") || !std.sys.Stdio.is_tty(0) {
+        let bytes = try { std.sys.Stdio.read_all_bytes(1 << 40)? } catch { e => fail slayer.io_fault(e) }
+        as_text(bytes.view_of(), "")?
+    } else {
+        let bytes = try { std.sys.Tty.prompt_no_echo("  The secret to hunt (it won't show): ", 1 << 20)? } catch { e => {
+            // Ctrl+C while typing: the terminal is back to normal by now, so leave the way any program does.
+            if e.kind is .Other { code: 4 } { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2) ?? () }
+            if e.kind is .UnexpectedEof { fail slayer.Fault { text: "unexpected end of file" } }
+            fail slayer.io_fault(e)
+        } }
+        as_text(bytes.view_of(), "")?
+    }
+    let out: Vec<slayer.Secret> = []
+    for l in text.split("\n") {
+        let line = l.clone()
+        while line.ends_with("\r") { line = line[..line.len() - 1].clone() }
+        if file.is_some() {
+            if env_value(line) is .Some(v) && slayer.judge.is_distinct(v) { out.push(slayer.Secret.new(v)) }
+        } else if !line.trim().is_empty() {
+            if line.len() < 6 { fail slayer.Fault { text: "${line.len()} characters is too short: it would hit ordinary words too" } }
+            out.push(slayer.Secret.new(line))
+        }
+    }
+    if out.is_empty() { fail slayer.Fault { text: "there's nothing to hunt for" } }
+    out
+}
+
+/// The value of one line of a .env file, without its quotes.
+priv fn env_value(line: str) -> Option<str> {
+    if line.trim_start().starts_with("#") { return .None }
+    let at = std.text.find(line, "=") ?? line.len()
+    if at == line.len() { return .None }
+    let v = line[at + 1..].clone().trim()
+    for q in ["\"", "'"] {
+        if v.len() >= 2 && v.starts_with(q) && v.ends_with(q) { return .Some(v[1..v.len() - 1].clone()) }
+    }
+    .Some(v)
+}
+
+/// A count for each different text, in order.
+pub fn tally(v: Vec<str>) -> Vec<(str, u64)> {
+    let all = v.clone()
+    all.sort_by { a, b => std.text.cmp(a, b) }
+    let out: Vec<(str, u64)> = []
+    for x in all {
+        if !out.is_empty() && out[out.len() - 1].0 == x { out[out.len() - 1].1 += 1 } else { out.push((x.clone(), 1)) }
+    }
+    out
+}
+
+/// What helps against a reason that something was left alone.
+@derive(Copy)
+pub enum Remedy { Close, Cursed, None }
+
+pub fn remedy(why: str) -> Remedy {
+    if why == slayer.wipe.LIVE { return .Close }
+    if why == slayer.apps.Curse.Signed.why() || why == slayer.apps.Curse.Snapshot.why() || why == slayer.apps.Curse.Shell.why() { return .Cursed }
+    .None
+}
+
+/// Asks for a yes when it's not on the command line yet. False when the answer is no.
+priv fn confirmed(n: u64) -> bool needs { std.sys.Stdio, std.sys.Env } fails { slayer.Fault } {
+    if !std.sys.Stdio.is_tty(0) { fail slayer.Fault { text: "there's nobody here to say yes. Add --yes to go ahead" } }
+    slayer.term.put("\n  Slay ${slayer.term.red(slayer.term.plural(n, "copy", "copies"))}? There's no undo. [y/N] ")
+    let said = std.bytes.Bytes.new()
+    while !slayer.ascii.has(said.view_of(), '\n') {
+        let got = try { std.sys.Stdio.read_in_max(mut said, 256)? } catch { e => fail slayer.io_fault(e) }
+        if got == 0 { break }
+    }
+    let word = as_text(said.view_of(), "")?.trim().lower()
+    word == "y" || word == "yes"
+}
+
+priv fn finish(mut c: slayer.config.Config, r: slayer.Report, list: Vec<slayer.apps.App>, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} fails { slayer.Fault } {
+    table(r, list, a.has("dry-run"))
+    troubles(r, list)
+    if r.findings.is_empty() {
+        slayer.term.say("  ${slayer.term.bone("Nothing to slay. Your logs are clean.")}")
+        return 0
+    }
+    let n = copies(r)
+    if a.has("dry-run") {
+        slayer.term.say("\n  ${slayer.term.dim("Would mask up to ${slayer.term.plural(n, "copy", "copies")}. Nothing was changed.")}")
+        return 0
+    }
+    if !a.has("yes") && !confirmed(n)? {
+        slayer.term.say("  Nothing was changed.")
+        return 0
+    }
+    let all: Vec<u64> = []
+    for i in 0..r.findings.len() { all.push(i) }
+    let opts = slayer.wipe.Options { cursed: a.has("cursed"), live: a.has("live"), backup: a.value("backup"), spare: std.Set.new() }
+    let out = slayer.wipe.wipe(r, all, opts, { _ => {} })?
+    c.set.body_count += out.total()
+    c.save()?
+    told(r, out)
+    if out.survivors > 0 { 2 } else { 0 }
+}
+
+/// Says what was done, what was left and why, and where to change what was found.
+priv fn told(r: slayer.Report, out: slayer.wipe.Outcome) needs { std.sys.Stdio, std.sys.Env } {
+    let slain = slayer.term.red("${slayer.term.plural(out.total(), "copy", "copies")} slain")
+    slayer.term.say("\n  $slain in ${slayer.term.plural(out.files, "log", "logs")}")
+    let whys: Vec<str> = []
+    for s in out.skipped { whys.push(s.why.clone()) }
+    for w in tally(whys) {
+        let hint = match remedy(w.0) {
+            .Close => " (close it, or add --live)",
+            .Cursed => " (add --cursed)",
+            .None => "",
+        }
+        slayer.term.say("  ${slayer.term.dim("·")} ${slayer.term.plural(w.1, "copy", "copies")} left: ${w.0}$hint")
+    }
+    for x in out.notes { slayer.term.say("  ${slayer.term.dim("·")} $x") }
+    if out.survivors > 0 {
+        let some = slayer.term.red(slayer.term.plural(out.survivors, "copy", "copies"))
+        slayer.term.say("  $some still turned up when it looked again. An app may be writing them back: close it and run this again.")
+    }
+    slayer.term.say("\n  ${slayer.term.bone("These were in plain text and went to a model, so change them too:")}")
+    let pages: Vec<str> = []
+    let bare = false
+    for f in r.findings {
+        if f.revoke.is_empty() { bare = true } else { pages.push("${f.name}\0${f.revoke}") }
+    }
+    for p in tally(pages) {
+        let cut = std.text.find(p.0, "\0") ?? 0
+        slayer.term.say("    ${slayer.term.left(p.0[..cut].clone(), 26)} ${slayer.term.dim(p.0[cut + 1..].clone())}")
+    }
+    if bare { slayer.term.say("    ${slayer.term.dim("and any password in the list above, wherever you use it")}") }
+}
+
+pub fn apps(mut c: slayer.config.Config, a: slayer.args.Asked) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process
+} fails { slayer.Fault } {
+    if a.command != "apps" {
+        let _ = choose(c, a.loose)?
+        for n in a.loose { c.switch(n, a.command == "apps on") }
+        c.save()?
+    }
+    for x in c.detect() {
+        let state = if !x.installed { slayer.term.dim("not here") } else if x.on { slayer.term.red("on") } else { slayer.term.dim("off") }
+        let one = x.clone()
+        one.on = true
+        let logs = if x.installed { slayer.term.plural(slayer.apps.sources([one]).len(), "log", "logs") } else { "" }
+        let name = slayer.term.left(slayer.term.bone(x.name), 14)
+        slayer.term.say("  ${slayer.term.left(x.id, 12)} $name ${slayer.term.left(state, 10)} ${slayer.term.dim(logs)}")
+    }
+    0
+}
+
+pub fn rules(c: slayer.config.Config) -> u8 needs { std.sys.Stdio, std.sys.Env } fails { slayer.Fault } {
+    for r in c.rules()?.list {
+        let name = slayer.term.left(slayer.term.bone(r.name), 32)
+        slayer.term.say("  ${slayer.term.left(r.id, 16)} $name ${slayer.term.left(r.confidence.label(), 7)} ${slayer.term.dim(r.revoke)}")
+    }
+    0
+}

@@ -8,4 +8,6 @@ Don't send real secrets or your logs. Change them first and keep the shape.
 
 A secret it didn't find isn't a security problem, just open a normal issue for that (again, not with the real one in it).
 
+This goes for both versions, the Rust one and the one in `blood/`. The Blood language itself is still really new and says so, if you need the most careful choice take the Rust one.
+
 Only the latest version gets fixes.

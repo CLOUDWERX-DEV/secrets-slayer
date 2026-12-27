@@ -1,0 +1,320 @@
+/// What opens over the main screen.
+namespace slayer.draw.modals
+
+/// A piece of a line with its colour.
+struct Part { text: str, color: u32, bold: bool = false }
+
+/// Clears a box in the middle and puts blood along its top. Returns the inside.
+priv fn slab(mut p: slayer.draw.Pen, area: slayer.screen.Rect, wide: i64, high: i64, name: str) -> slayer.screen.Rect {
+    p.buf.darken(area)
+    p.hit(area, .Close)
+    let (w, h) = (slayer.art.low_int(wide, area.w - 2), slayer.art.low_int(high, area.h - 2))
+    let r = slayer.screen.rect(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h)
+    p.fill(r, slayer.art.CRYPT)
+    p.hit(r, .Scroll(0))
+    for y in 0..h {
+        let c = slayer.art.mix(slayer.art.BLOOD, slayer.art.SCAB, y.to_f32() / h.to_f32())
+        p.put(r.x, r.y + y, r.right(), "▌", slayer.screen.on(c, slayer.art.CRYPT))
+    }
+    p.title(r, name, "", true)
+    let close = slayer.screen.rect(r.right() - 3, r.y, 3, 1)
+    let bg = if p.hot(close) { slayer.art.BLOOD } else { slayer.art.SCAB }
+    p.put(close.x, r.y, r.right(), " x ", slayer.screen.on(slayer.art.BONE, bg))
+    p.hit(close, .Close)
+    slayer.screen.rect(r.x + 2, r.y + 1, r.w - 4, r.h - 1)
+}
+
+pub fn draw(mut p: slayer.draw.Pen, area: slayer.screen.Rect, mut s: slayer.state.State) needs { std.sys.Env } {
+    let .Some(o) = s.overlay.clone() else { return }
+    match o {
+        .Help => { s.scroll = help(mut p, area, s.scroll) }
+        .Settings(at) => settings(mut p, area, s, at),
+        .Hunt(text) => hunt(mut p, area, slayer.term.width(text)),
+        .Confirm(q) => confirm(mut p, area, s.stakes(q), q.cursed, q.live, s.doomed().len()),
+        .Result(e) => { s.scroll = result(mut p, area, e, s.scroll) }
+        .Look(scene) => { s.scroll = look(mut p, area, scene, s.scroll) }
+    }
+}
+
+/// Breaks text into lines that fit.
+pub fn wrap(text: str, w: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in text.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            if !line.is_empty() && slayer.term.width(line) + 1 + slayer.term.width(word) > w {
+                out.push(line)
+                line = ""
+            }
+            if !line.is_empty() { line.push(" ") }
+            line.push(word)
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn confirm(mut p: slayer.draw.Pen, area: slayer.screen.Rect, k: slayer.state.Stakes, cursed: bool, live: bool, secrets: u64) {
+    // Small windows get the words without the picture.
+    let roomy = area.w >= 74 && area.h >= 18
+    let w = slayer.art.low_int(72, area.w - 2) - 4 - (if roomy { 16 } else { 0 })
+    let say = wrap("In ${slayer.term.plural(k.logs, "log", "logs")}. They turn into X's and there's no undo.", w.to_u64())
+    if roomy {
+        say.push("")
+        say.push("Your chats keep working, and stay where they are")
+        say.push("in the list.")
+    }
+    let head = if roomy { 9 } else { say.len().to_i64() + 2 }
+    let step: i64 = if roomy { 3 } else { 2 }
+    let asks = (if k.risky > 0 { step } else { 0 }) + (if k.busy > 0 { step } else { 0 })
+    let r = slab(mut p, area, 72, head + asks + step + (if roomy { 0 } else { 2 }), "LAST WORDS")
+    let x = r.x + (if roomy { 16 } else { 0 })
+    let right = r.right()
+    if roomy {
+        let art = slayer.screen.rect(r.x, r.y + 1, 15, 7)
+        let c = slayer.art.Canvas.over(art)
+        slayer.art.sprite(mut c, slayer.sprites.MARK, 0, 0, 1.0)
+        c.draw(mut p.buf, art)
+    }
+    let top = r.y + (if roomy { 2 } else { 0 })
+    let title = "Slay ${slayer.term.plural(k.copies, "copy", "copies")} of ${slayer.term.plural(secrets, "secret", "secrets")}?"
+    p.put(x, top, right, title, slayer.screen.on(slayer.art.BONE, slayer.art.CRYPT).bold())
+    for i in 0..say.len() { p.put(x, top + 1 + i.to_i64(), right, say[i], slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT)) }
+    let y = r.y + head
+    if k.risky > 0 {
+        let why = "Signed reasoning, or saved copies of your files."
+        choice(mut p, slayer.screen.rect(r.x, y, r.w, 2), cursed, "c", "Also the ${k.risky} cursed", why, .Cursed)
+        y += step
+    }
+    if k.busy > 0 {
+        let why = "The app may write them back. Closing it first is better."
+        choice(mut p, slayer.screen.rect(r.x, y, r.w, 2), live, "l", "Also the ${k.busy} in open chats", why, .Live)
+    }
+    let next = p.button(r.x, r.bottom() - 2, right, "enter", "SLAY THEM", .Strike, k.copies > 0)
+    let _ = p.button(next, r.bottom() - 2, right, "esc", "spare them", .Close, false)
+}
+
+/// Something that can be switched on in the last question.
+priv fn choice(mut p: slayer.draw.Pen, r: slayer.screen.Rect, on: bool, key: str, label: str, why: str, a: slayer.state.Act) {
+    let bg = if p.hot(r) { slayer.art.SCAB } else { slayer.art.SLAB }
+    p.fill(r, bg)
+    let red = slayer.screen.on(slayer.art.FRESH, bg)
+    p.put(r.x + 1, r.y, r.right(), if on { "■" } else { "□" }, red)
+    let at = p.text(r.x + 3, r.y, r.right(), key, red.bold())
+    p.put(at + 1, r.y, r.right(), label, slayer.screen.on(slayer.art.BONE, bg))
+    p.put(r.x + 5, r.y + 1, r.right(), why, slayer.screen.on(slayer.art.ASH, bg))
+    p.hit(r, a)
+}
+
+priv fn hunt(mut p: slayer.draw.Pen, area: slayer.screen.Rect, typed: u64) {
+    let r = slab(mut p, area, 66, 11, "HUNT ONE")
+    let bone = slayer.screen.on(slayer.art.BONE, slayer.art.CRYPT)
+    p.put(r.x, r.y + 1, r.right(), "Type or paste a secret you know. It finds every copy,", bone)
+    p.put(r.x, r.y + 2, r.right(), "also where it's escaped inside JSON or a command.", bone)
+    let field = slayer.screen.rect(r.x, r.y + 4, r.w, 1)
+    p.fill(field, slayer.art.SLAB)
+    let dots = std.text.repeat("•", slayer.ascii.min(typed, (field.w - 3).to_u64()))
+    let x = p.text(field.x + 1, field.y, field.right(), dots, slayer.screen.on(slayer.art.EMBER, slayer.art.SLAB))
+    p.put(x, field.y, field.right(), "█", slayer.screen.on(slayer.art.FRESH, slayer.art.SLAB))
+    p.put(r.x, r.y + 6, r.right(), "It never shows, and it isn't saved anywhere.", slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT))
+    let keys = "enter hunts, ctrl+u empties it, esc leaves"
+    p.put(r.x, r.bottom() - 2, r.right(), keys, slayer.screen.on(slayer.art.DUST, slayer.art.CRYPT))
+}
+
+priv fn settings(mut p: slayer.draw.Pen, area: slayer.screen.Rect, s: slayer.state.State, at: u64) needs { std.sys.Env } {
+    let r = slab(mut p, area, 66, 16, "SETTINGS")
+    let gore = match s.cfg.set.gore {
+        0 => "▯▯▯ none",
+        1 => "▮▯▯ a few drips",
+        2 => "▮▮▯ bloody",
+        _ => "▮▮▮ massacre",
+    }
+    let motion = if s.cfg.set.motion { "on" } else { "off" }
+    let rows: Vec<(str, str, str, slayer.state.Act)> = [
+        ("Gore", gore, "How much blood there is on screen.", .Gore(1)),
+        ("Motion", motion, "Off keeps everything still.", .Motion),
+        ("Ignored", "${s.cfg.set.ignored.len()}", "Things you said are fine. Enter forgets them all.", .Forgive),
+        ("Settings file", "open", "Your editor, your own rules and your own apps.", .EditConfig),
+    ]
+    for i in 0..rows.len() {
+        let top = r.line(1 + i.to_i64() * 3)
+        let line = slayer.screen.rect(top.x, top.y, top.w, 2)
+        let bg = if at == i { slayer.art.SCAB } else if p.hot(line) { slayer.art.SLAB } else { slayer.art.CRYPT }
+        p.fill(line, bg)
+        p.put(line.x, line.y, line.right(), if at == i { "▌" } else { " " }, slayer.screen.on(slayer.art.FRESH, bg))
+        p.put(line.x + 2, line.y, line.right(), rows[i].0, slayer.screen.on(slayer.art.BONE, bg).bold())
+        p.right(line.wide(line.w - 1), line.y, rows[i].1, slayer.screen.on(slayer.art.FRESH, bg))
+        p.put(line.x + 2, line.y + 1, line.right(), rows[i].2, slayer.screen.on(slayer.art.ASH, bg))
+        p.hit(line, rows[i].3)
+    }
+    let file = try { slayer.path.short(slayer.config.path()?) } catch { slayer.Fault { .. } => "" }
+    p.put(r.x, r.bottom() - 2, r.right(), slayer.draw.fit(file, r.w, true), slayer.screen.on(slayer.art.DUST, slayer.art.CRYPT))
+}
+
+/// Draws lines that can be scrolled. Returns where the scrolling really is.
+priv fn page(mut p: slayer.draw.Pen, r: slayer.screen.Rect, lines: Vec<Vec<Part>>, scroll: u64) -> u64 {
+    let h = slayer.art.high_int(r.h, 0).to_u64()
+    let top = slayer.ascii.min(scroll, slayer.ascii.less(lines.len(), h))
+    for i in top..slayer.ascii.min(lines.len(), top + h) {
+        let x = r.x
+        for part in lines[i] {
+            x = p.text(x, r.y + (i - top).to_i64(), r.right() - 1, part.text, slayer.screen.on(part.color, slayer.art.CRYPT).bold_if(part.bold))
+        }
+    }
+    p.scrollbar(r.wide(r.w + 1), top.to_i64(), lines.len().to_i64())
+    top
+}
+
+priv fn keys() -> Vec<(str, str)> {
+    [
+        ("", "THE KILL"),
+        ("space", "mark or spare the row you're on (right click does it too)"),
+        ("a", "mark them all, or none"),
+        ("s", "slay everything that's marked"),
+        ("h", "hunt one secret you know"),
+        ("i", "not a secret: never show it again"),
+        ("", "LOOKING AROUND"),
+        ("tab, arrows", "move between the panels and rows"),
+        ("1 to 9", "switch an app on or off"),
+        ("c", "how sure it has to be"),
+        ("/", "filter by name, app or file"),
+        ("r", "scan again"),
+        ("", "WHERE IT HIDES"),
+        ("v", "look at the words around it"),
+        ("e", "open the log in your editor, at that line"),
+        ("f", "show the log in your file manager"),
+        ("o", "open the page where you can revoke it"),
+        ("", "WORDS"),
+        ("cursed", "a copy that's risky to change. In signed reasoning, the app may refuse to continue the chat. In a saved copy of a file, rewinding would put X's in your file."),
+        ("ghost", "a copy in the free space of a database, left by something the app deleted. Slaying cleans that up too."),
+        ("", ""),
+        (",", "settings: gore, motion, your own rules"),
+        ("q", "leave"),
+    ]
+}
+
+priv fn help(mut p: slayer.draw.Pen, area: slayer.screen.Rect, scroll: u64) -> u64 {
+    let lines: Vec<Vec<Part>> = [[]]
+    let w = slayer.art.low_int(78, area.w - 2) - 20
+    for k in keys() {
+        if k.0.is_empty() {
+            if lines.len() > 1 && !k.1.is_empty() { lines.push([]) }
+            lines.push([Part { text: k.1.clone(), color: slayer.art.FRESH, bold: true }])
+            continue
+        }
+        let first = true
+        for l in wrap(k.1, w.to_u64()) {
+            let key = slayer.term.left(if first { k.0 } else { "" }, 13)
+            lines.push([Part { text: key, color: slayer.art.EMBER, bold: true }, Part { text: l.clone(), color: slayer.art.BONE }])
+            first = false
+        }
+    }
+    let r = slab(mut p, area, 78, lines.len().to_i64() + 3, "HOW TO KILL")
+    page(mut p, slayer.screen.rect(r.x, r.y, r.w, r.h - 1), lines, scroll)
+}
+
+priv fn add(mut lines: Vec<Vec<Part>>, w: i64, text: str, color: u32, bold: bool) {
+    for l in wrap(text, (w - 1).to_u64()) { lines.push([Part { text: l.clone(), color, bold }]) }
+}
+
+/// What came of it, in words.
+priv fn told(o: slayer.wipe.Outcome, w: i64) -> Vec<Vec<Part>> {
+    let lines: Vec<Vec<Part>> = []
+    let checked = if o.survivors == 0 { "Looked again afterwards: they're gone." } else { "" }
+    add(mut lines, w, "Out of ${slayer.term.plural(o.files, "log", "logs")}. $checked", slayer.art.BONE, false)
+    if o.survivors > 0 {
+        let some = slayer.term.plural(o.survivors, "copy", "copies")
+        let text = "$some came back while it was looking. An app is still writing. Close it and slay again."
+        add(mut lines, w, text, slayer.art.EMBER, true)
+    }
+    let whys: Vec<str> = []
+    for s in o.skipped { whys.push(s.why.clone()) }
+    for t in slayer.commands.tally(whys) {
+        let hint = match slayer.commands.remedy(t.0) {
+            .Close => " Close the app and scan again.",
+            .Cursed => " Press c in the last question to take those too.",
+            .None => "",
+        }
+        add(mut lines, w, "${slayer.term.plural(t.1, "copy", "copies")} left: ${t.0}.$hint", slayer.art.ASH, false)
+    }
+    for n in o.notes { add(mut lines, w, n, slayer.art.EMBER, false) }
+    lines.push([])
+    add(mut lines, w, "NOW CHANGE THEM", slayer.art.FRESH, true)
+    add(mut lines, w, "They were in plain text and went to a model. X's only clean up this computer.", slayer.art.ASH, false)
+    lines
+}
+
+priv fn result(mut p: slayer.draw.Pen, area: slayer.screen.Rect, e: slayer.state.Ending, scroll: u64) -> u64 {
+    let w = slayer.art.low_int(76, area.w - 2) - 4
+    let lines = told(e.outcome, w)
+    let links = lines.len()
+    for x in e.revoke {
+        let name = "${slayer.term.left(slayer.draw.fit(x.0, 24, false), 24)} "
+        let url = slayer.draw.fit(x.1, slayer.art.high_int(w - 26, 0), false)
+        lines.push([Part { text: name, color: slayer.art.BONE, bold: true }, Part { text: url, color: slayer.art.EMBER }])
+    }
+    if e.passwords { add(mut lines, w, "And the passwords, wherever you use them.", slayer.art.BONE, false) }
+    let roomy = area.h >= 22 && area.w >= 56
+    let head = if roomy { 8 } else { 2 }
+    let r = slab(mut p, area, 76, lines.len().to_i64() + head + 4, "IT IS DONE")
+    let total = e.outcome.total()
+    if roomy {
+        let art = slayer.screen.rect(r.x, r.y + 1, r.w, 7)
+        let c = slayer.art.Canvas.over(art)
+        slayer.art.sprite(mut c, slayer.sprites.MARK, 0, 0, 0.0)
+        slayer.art.small(mut c, "$total", 17, 1, slayer.art.BONE, slayer.art.EMBER)
+        slayer.art.small(mut c, "SLAIN", 17, 7, slayer.art.FRESH, slayer.art.GORE)
+        c.draw(mut p.buf, art)
+    } else {
+        let text = "${slayer.term.plural(total, "copy", "copies")} slain"
+        p.put(r.x, r.y + 1, r.right(), text, slayer.screen.on(slayer.art.FRESH, slayer.art.CRYPT).bold())
+    }
+    let body = slayer.screen.rect(r.x, r.y + head, r.w, slayer.art.high_int(r.h - head - 3, 0))
+    let top = page(mut p, body, lines, scroll)
+    for i in 0..e.revoke.len() {
+        let at = links + i
+        if at >= top && at - top < body.h.to_u64() { p.hit(body.line((at - top).to_i64()), .Revoke(i)) }
+    }
+    let _ = p.button(r.x, r.bottom() - 2, r.right(), "enter", "done", .Close, true)
+    top
+}
+
+/// Puts a piece of text on the lines, breaking them at the edge. `used` is how full the last line is.
+priv fn flow(mut lines: Vec<Vec<Part>>, mut used: i64, w: i64, text: str, color: u32, bold: bool) {
+    let run = ""
+    for c in text.chars() {
+        let cw = std.text.char_width(c).to_i64()
+        if c == '\n' || used + cw > w {
+            let last = lines.len() - 1
+            lines[last].push(Part { text: run, color, bold })
+            run = ""
+            lines.push([])
+            used = 0
+        }
+        if c != '\n' {
+            run.push_char(c)
+            used += cw
+        }
+    }
+    let last = lines.len() - 1
+    lines[last].push(Part { text: run, color, bold })
+}
+
+priv fn look(mut p: slayer.draw.Pen, area: slayer.screen.Rect, x: slayer.state.Scene, scroll: u64) -> u64 {
+    let r = slab(mut p, area, area.w * 5 / 6, area.h * 4 / 5, "THE SCENE")
+    p.put(r.x, r.y + 1, r.right(), slayer.draw.fit(x.title, r.w, true), slayer.screen.on(slayer.art.EMBER, slayer.art.CRYPT))
+    let hidden = std.text.repeat("█", slayer.ascii.min(slayer.term.width(x.around.secret), 40))
+    let lines: Vec<Vec<Part>> = [[]]
+    let used: i64 = 0
+    flow(mut lines, mut used, r.w - 2, x.around.before, slayer.art.ASH, false)
+    let target = lines.len()
+    flow(mut lines, mut used, r.w - 2, if x.revealed { x.around.secret } else { hidden }, slayer.art.FRESH, true)
+    flow(mut lines, mut used, r.w - 2, x.around.after, slayer.art.ASH, false)
+    let body = slayer.screen.rect(r.x, r.y + 3, r.w, slayer.art.high_int(r.h - 6, 0))
+    // It opens with the secret in the middle.
+    let from = if scroll >= slayer.state.FAR { slayer.ascii.less(target, body.h.to_u64() / 2) } else { scroll }
+    let top = page(mut p, body, lines, from)
+    let next = p.button(r.x, r.bottom() - 2, r.right(), "x", if x.revealed { "cover it" } else { "uncover it" }, .Reveal, false)
+    let _ = p.button(next, r.bottom() - 2, r.right(), "esc", "back", .Close, false)
+    top
+}

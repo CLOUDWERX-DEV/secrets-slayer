@@ -1,0 +1,14 @@
+namespace slayer.glob
+
+priv fn fits(g: str, p: str) -> bool { if Glob.new(g) is .Some(x) { x.matches(p) } else { false } }
+
+test "globs stay in their folder unless they say otherwise" {
+    assert fits("/a/*.log", "/a/x.log") && !fits("/a/*.log", "/a/b/x.log")
+    assert fits("/a/**/*.log", "/a/x.log") && fits("/a/**/*.log", "/a/b/c/x.log")
+    assert fits("/a/**", "/a/b/c") && !fits("/a/**", "/a")
+    assert fits("**/x", "/q/x") && fits("**", "/anything/at.all")
+    assert fits("/a/{b,c*}/?.[jt]xt", "/a/cat/1.txt") && !fits("/a/{b,c*}/?.[jt]xt", "/a/d/1.txt")
+    assert fits("/a/[!0-9]", "/a/z") && !fits("/a/[!0-9]", "/a/5")
+    assert fits("/é/[[:digit:]]+", "/é/7+") && fits("/a/\\*", "/a/*") && !fits("/a/\\*", "/a/b")
+    assert Glob.new("/a/{b").is_none() && Glob.new("/a/[b").is_none() && Glob.new("/a}").is_none()
+}

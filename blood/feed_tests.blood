@@ -1,0 +1,45 @@
+namespace slayer.feed
+
+priv fn check_pieces(zstd: bool) needs { std.sys.Fs, slayer.zstd.Zstd, slayer.sql.Lib } fails { std.sys.IoError, slayer.Fault } {
+    let line = "${std.text.repeat("a", 999)}\n"
+    let text = slayer.ascii.owned(std.text.repeat(line, 20000))
+    let path = "/tmp/slayer-feed-${if zstd { "z" } else { "t" }}-${std.sys.Fs.temp_seed("x").1}"
+    let size = text.len()
+    let packed = if zstd { slayer.zstd.pack(text) } else { text }
+    std.sys.Fs.write(path, packed)?
+    defer { std.sys.Fs.remove(path) ?? () }
+    let total: u64 = 0
+    let pieces: u64 = 0
+    let fine = true
+    slayer.feed.pieces(path, zstd, { b, base, lines =>
+        if b[b.len() - 1] != '\n' || b.len() % 1000 != 0 || base != lines * 1000 { fine = false }
+        total += b.len()
+        pieces += 1
+        true
+    })?
+    assert total == size && pieces > 1 && fine
+}
+
+test "pieces keep lines whole and count them" {
+    provide { std.sys.SystemFs, slayer.zstd.Zstd, slayer.sql.Lib } {
+        check_pieces(false)?
+        check_pieces(true)?
+    }
+}
+
+test "a log that fills the last piece to the brim is whole" {
+    provide { slayer.zstd.Zstd, slayer.sql.Lib } {
+        for n in [0u64, 1, 131071, 131072, 131073, 262144, 700000] {
+            let text: Vec<u8> = Vec.filled(n, 'a')
+            for i in 0..n { text[i] = (i % 251).to_u8() }
+            let back = slayer.zstd.unpack(slayer.zstd.pack(text))?
+            assert slayer.ascii.same(back, text)
+        }
+        let cut = slayer.zstd.pack(std.bytes.of_str("cut off in the middle"))
+        let whole = try {
+            let _ = slayer.zstd.unpack(cut.view_of()[..cut.len() - 3])?
+            true
+        } catch { slayer.Fault { .. } => false }
+        assert !whole
+    }
+}

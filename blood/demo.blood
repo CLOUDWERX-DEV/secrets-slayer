@@ -1,0 +1,240 @@
+/// A pretend home folder with made-up chats for every app, to try the tool on. The secrets in it are put together here
+/// at run time, so none of them is real and none of them is in the source.
+namespace slayer.demo
+
+pub struct Fakes {
+    pub github: str
+    pub openai: str
+    pub anthropic: str
+    pub aws: str
+    pub stripe: str
+    pub database: str
+    pub router: str
+    pub nas: str
+    pub key: str
+}
+
+priv const ALNUM: str = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+
+priv fn mix(seed: u64, n: u64, alphabet: str) -> str {
+    let x = seed * 7919 + 17
+    let out = ""
+    for _ in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        out.push_char(std.text.Char(alphabet.byte((x >> 8) % alphabet.len()).to_u32()))
+    }
+    out
+}
+
+pub fn fakes() -> Fakes {
+    let k = "PRIVATE KEY"
+    let body = ""
+    for i in 0u64..5 { body.push("${mix(90 + i, 64, ALNUM)}\n") }
+    Fakes {
+        github: "ghp_${mix(1, 36, ALNUM)}",
+        openai: "sk-proj-${mix(2, 64, ALNUM)}",
+        anthropic: "sk-ant-api03-${mix(3, 80, ALNUM)}",
+        aws: "AKIA${mix(4, 16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")}",
+        stripe: "sk_live_${mix(5, 24, ALNUM)}",
+        database: "${mix(6, 7, ALNUM)}7!${mix(7, 4, ALNUM)}",
+        router: "${mix(8, 7, ALNUM)}3 & ${mix(12, 5, ALNUM)}",
+        nas: "${mix(9, 5, ALNUM)}\"${mix(10, 4, ALNUM)}9\\${mix(11, 3, ALNUM)}",
+        key: "-----BEGIN OPENSSH $k-----\n$body-----END OPENSSH $k-----\n",
+    }
+}
+
+priv fn t(s: str) -> slayer.record.J { slayer.record.J.Text(s.clone()) }
+
+priv fn o(move fields: Vec<(str, slayer.record.J)>) -> slayer.record.J { slayer.record.J.Object(fields) }
+
+priv fn l(move items: Vec<slayer.record.J>) -> slayer.record.J { slayer.record.J.List(items) }
+
+priv fn n(x: u64) -> slayer.record.J { slayer.record.J.Num(x) }
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(slayer.path.parent(path))?
+    save(path, slayer.ascii.owned(text))?
+}
+
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn lines(path: str, records: Vec<slayer.record.J>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for r in records { out.push("${r.text()}\n") }
+    write(path, out)?
+}
+
+/// Makes a database, runs a script in it and fills it.
+priv fn database(path: str, script: str, rows: Vec<(str, Vec<slayer.sql.Val>)>) needs { std.sys.Fs, slayer.sql.Lib } fails { slayer.Fault, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(slayer.path.parent(path))?
+    let db = slayer.sql.Db.open(path, .Create)?
+    defer slayer.sql.Db.close(move db)
+    db.script(script)?
+    for r in rows { db.run(r.0, r.1)? }
+}
+
+priv fn words(s: str) -> slayer.sql.Val { slayer.sql.Val.Text(slayer.ascii.owned(s)) }
+
+/// Builds the pretend home.
+pub fn build(home: str) -> Fakes needs { std.sys.Fs, std.sys.Clock, slayer.sql.Lib, slayer.zstd.Zstd } fails { slayer.Fault } {
+    let f = fakes()
+    try {
+        let env = "export GITHUB_TOKEN=\"${f.github}\"\nDATABASE_URL=postgres://app:${f.database}@db.internal:5432/shop\n"
+        claude("$home/.claude", f, env)?
+        codex("$home/.codex", f, env)?
+        antigravity("$home/.gemini/antigravity-cli", f)?
+        opencode(home, f)?
+        hermes("$home/.hermes", f)?
+        lines("$home/.pi/agent/sessions/--home-you-shop--/2026-12-01T10-00-00-000Z_demo.jsonl", [
+            o([("type", t("session")), ("version", n(3)), ("id", t("demo")), ("cwd", t("/home/you/shop"))]),
+            pi("a1", .Null, "user", "deploy it with ${f.aws} please"),
+            pi("a2", t("a1"), "assistant", "Deployed. All green."),
+        ])?
+        // A day old, so the logs don't look like they're in use.
+        let then = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 86400000000000 }
+        for e in slayer.walk.files(home, 1000) { std.sys.Fs.set_times(e.path, .Omit, .At { value: then })? }
+    } catch {
+        slayer.Fault { text } => fail slayer.Fault { text },
+        std.sys.IoError { kind, path } => fail slayer.io_fault(std.sys.IoError { kind, path }),
+    }
+    f
+}
+
+priv fn pi(id: str, parent: slayer.record.J, role: str, text: str) -> slayer.record.J {
+    let content = l([o([("type", t("text")), ("text", t(text))])])
+    o([("type", t("message")), ("id", t(id)), ("parentId", parent.clone()), ("message", o([("role", t(role)), ("content", content)]))])
+}
+
+/// A record of Claude Code's.
+priv fn said(id: str, parent: slayer.record.J, role: str, move content: slayer.record.J) -> slayer.record.J {
+    let fields: Vec<(str, slayer.record.J)> = [
+        ("type", t(role)), ("uuid", t(id)), ("parentUuid", parent.clone()), ("message", o([("role", t(role)), ("content", content)])),
+    ]
+    if role == "user" { fields.push(("sessionId", t("demo"))) }
+    o(move fields)
+}
+
+priv fn claude(dir: str, f: Fakes, env: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let thought = o([
+        ("type", t("thinking")), ("thinking", t("They gave me ${f.router} so I can unlock it.")), ("signature", t(mix(20, 120, ALNUM))),
+    ])
+    let call = o([("type", t("tool_use")), ("id", t("t1")), ("name", t("Bash")), ("input", o([("command", t("cat .env"))]))])
+    lines("$dir/projects/-home-you-shop/7d1c2f7e-0000-4000-8000-5ec7e75a1a7e.jsonl", [
+        said("u1", .Null, "user", t("sure, the router pass is ${f.router}, log in and have a look")),
+        said("u2", t("u1"), "assistant", l([thought, call])),
+        said("u3", t("u2"), "user", l([o([("type", t("tool_result")), ("tool_use_id", t("t1")), ("content", t(env))])])),
+        said("u4", t("u3"), "assistant", l([o([("type", t("text")), ("text", t("Your .env has a GitHub token and a database URL."))])])),
+        said("u5", t("u4"), "user", t("the nas password is `${f.nas}` btw")),
+        said("u6", t("u5"), "user", t("and use this key\n${f.key}")),
+    ])?
+    lines("$dir/history.jsonl", [
+        o([("display", t("the router pass is ${f.router}")), ("timestamp", n(1)), ("project", t("/home/you/shop"))]),
+    ])?
+    write("$dir/file-history/demo/1f0c@v1", env)?
+}
+
+/// A record of Codex's.
+priv fn rolled(second: str, at: u64, type: str, move payload: slayer.record.J) -> slayer.record.J {
+    o([("timestamp", t("2026-12-01T10:00:0${second}Z")), ("ordinal", n(at)), ("type", t(type)), ("payload", payload)])
+}
+
+priv fn typed(at: u64, text: str) -> slayer.record.J {
+    let content = l([o([("type", t("input_text")), ("text", t(text))])])
+    rolled("0", at, "response_item", o([("type", t("message")), ("role", t("user")), ("content", content)]))
+}
+
+priv fn codex(dir: str, f: Fakes, env: str) needs { std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd } fails { slayer.Fault, std.sys.IoError } {
+    let args = o([("cmd", t("curl -H 'Authorization: Bearer ${f.openai}' https://api.openai.com/v1/models"))]).text()
+    let call = o([("type", t("function_call")), ("name", t("shell")), ("arguments", t(args)), ("call_id", t("c1"))])
+    lines("$dir/sessions/2026/12/01/rollout-2026-12-01T10-00-00-demo.jsonl", [
+        rolled("0", 0, "session_meta", o([("id", t("demo")), ("cwd", t("/home/you/shop"))])),
+        typed(1, "here's the key ${f.openai}"),
+        rolled("2", 2, "response_item", call),
+        rolled("3", 3, "response_item", o([("type", t("function_call_output")), ("call_id", t("c1")), ("output", t(env))])),
+    ])?
+    let old = "${typed(0, "the stripe key: ${f.stripe}").text()}\n"
+    std.sys.Fs.make_dir_all("$dir/archived_sessions")?
+    save("$dir/archived_sessions/rollout-2026-11-01T10-00-00-old.jsonl.zst", slayer.zstd.pack(old))?
+    let item = o([("type", t("userMessage")), ("text", t("here's the key ${f.openai}"))]).text()
+    database(
+        "$dir/thread_history_1.sqlite",
+        "PRAGMA journal_mode=WAL; CREATE TABLE thread_items(thread_id TEXT, item_id TEXT, item_json TEXT, PRIMARY KEY(thread_id, item_id)) WITHOUT ROWID;",
+        [("INSERT INTO thread_items VALUES('demo','1',?1)", [words(item)])],
+    )?
+}
+
+/// A protobuf field holding text: a tag, the length, the text. The length is why masks can't be shorter.
+pub fn field(tag: u8, text: str) -> Vec<u8> {
+    let out: Vec<u8> = [tag << 3 | 2]
+    let n = text.len()
+    while n > 127 {
+        out.push((n & 127).to_u8() | 128)
+        n = n >> 7
+    }
+    out.push(n.to_u8())
+    for b in std.bytes.of_str(text) { out.push(b) }
+    out
+}
+
+priv fn antigravity(dir: str, f: Fakes) needs { std.sys.Fs, slayer.sql.Lib } fails { slayer.Fault, std.sys.IoError } {
+    let ask = "use ${f.anthropic} for the maps page and the db password: ${f.database}"
+    let call = o([("cmd", t("export ANTHROPIC_API_KEY=${f.anthropic}"))]).text()
+    let step = "INSERT INTO steps VALUES(?1, 1, ?2)"
+    database(
+        "$dir/conversations/demo.db",
+        "PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);",
+        [
+            (step.clone(), [slayer.sql.Val.Int(0), slayer.sql.Val.Blob(field(1, ask))]),
+            (step.clone(), [slayer.sql.Val.Int(1), slayer.sql.Val.Blob(field(2, call))]),
+        ],
+    )?
+    database(
+        "$dir/conversation_summaries.db",
+        "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, title, user_body);",
+        [("INSERT INTO conversations_fts VALUES('demo', 'Maps page', ?1)", [words(ask)])],
+    )?
+    write("$dir/brain/demo/.system_generated/steps/3/output.txt", "ANTHROPIC_API_KEY=${f.anthropic}\n")?
+}
+
+priv fn opencode(home: str, f: Fakes) needs { std.sys.Fs, slayer.sql.Lib } fails { slayer.Fault, std.sys.IoError } {
+    let one = o([("type", t("text")), ("text", t("stripe is ${f.stripe} and don't tell anyone"))]).text()
+    let two = o([("type", t("text")), ("text", t("Got it, wiring up the checkout."))]).text()
+    database(
+        "$home/.local/share/opencode/opencode.db",
+        "PRAGMA journal_mode=WAL; CREATE TABLE credential(id TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE session_part(message_id TEXT, ordinal INTEGER, type TEXT, data TEXT, PRIMARY KEY(message_id, ordinal));",
+        [
+            ("INSERT INTO credential VALUES('login', ?1)", [words(f.openai)]),
+            ("INSERT INTO session_part VALUES('m1', 0, 'text', ?1)", [words(one)]),
+            ("INSERT INTO session_part VALUES('m2', 0, 'text', ?1)", [words(two)]),
+        ],
+    )?
+    lines("$home/.local/state/opencode/prompt-history.jsonl", [
+        o([("text", t("password for the db is ${f.database}")), ("mode", t("build"))]),
+    ])?
+}
+
+priv fn hermes(dir: str, f: Fakes) needs { std.sys.Fs, slayer.sql.Lib } fails { slayer.Fault, std.sys.IoError } {
+    let add = "INSERT INTO messages(session_id, role, content) VALUES('demo', ?1, ?2)"
+    database(
+        "$dir/state.db",
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);
+         CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', content_rowid='id');
+         CREATE TRIGGER fts_i AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, content) VALUES(new.id, new.content); END;
+         CREATE TRIGGER fts_u AFTER UPDATE OF content ON messages BEGIN
+           INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.id, old.content);
+           INSERT INTO messages_fts(rowid, content) VALUES(new.id, new.content); END;
+         CREATE TRIGGER fts_d AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.id, old.content); END;",
+        [
+            (add.clone(), [words("user"), words("push with ${f.github} when the tests pass")]),
+            (add.clone(), [words("assistant"), words("Pushed to main.")]),
+            (add.clone(), [words("user"), words("oh and the aws id is ${f.aws}")]),
+        ],
+    )?
+    write("$dir/memories/MEMORY.md", "- The shop runs on db.internal\n- database password: ${f.database}\n")?
+}

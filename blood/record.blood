@@ -1,0 +1,73 @@
+/// Writes JSON with the keys of every object in order, on one line or spread out.
+namespace slayer.record
+
+pub enum J {
+    Null
+    Num(u64)
+    Real(f64)
+    Text(str)
+    List(Vec<J>)
+    Object(Vec<(str, J)>)
+}
+
+priv fn string(mut out: str, s: str) {
+    out.push("\"")
+    out.push(std.text.from_utf8_lossy(slayer.jsonstr.escape(slayer.ascii.owned(s)) ?? []))
+    out.push("\"")
+}
+
+priv fn line(mut out: str, wide: bool, depth: u64) {
+    if !wide { return }
+    out.push("\n")
+    for _ in 0..depth { out.push("  ") }
+}
+
+priv fn put(mut out: str, v: J, wide: bool, depth: u64) {
+    match v {
+        .Null => out.push("null"),
+        .Num(n) => out.push("$n"),
+        .Real(x) => {
+            let t = "$x"
+            out.push(t)
+            if !t.contains(".") && !t.contains("e") { out.push(".0") }
+        }
+        .Text(s) => string(mut out, s),
+        .List(l) => {
+            out.push("[")
+            for i in 0..l.len() {
+                if i > 0 { out.push(",") }
+                line(mut out, wide, depth + 1)
+                put(mut out, l[i], wide, depth + 1)
+            }
+            if !l.is_empty() { line(mut out, wide, depth) }
+            out.push("]")
+        }
+        .Object(o) => {
+            let order: Vec<u64> = []
+            for i in 0..o.len() { order.push(i) }
+            order.sort_by { a, b => std.text.cmp(o[a].0, o[b].0) }
+            out.push("{")
+            for n in 0..order.len() {
+                if n > 0 { out.push(",") }
+                line(mut out, wide, depth + 1)
+                string(mut out, o[order[n]].0)
+                out.push(if wide { ": " } else { ":" })
+                put(mut out, o[order[n]].1, wide, depth + 1)
+            }
+            if !o.is_empty() { line(mut out, wide, depth) }
+            out.push("}")
+        }
+    }
+}
+
+pub fn J.text(v: J) -> str {
+    let out = ""
+    put(mut out, v, false, 0)
+    out
+}
+
+pub fn J.pretty(v: J) -> str {
+    let out = ""
+    put(mut out, v, true, 0)
+    out
+}

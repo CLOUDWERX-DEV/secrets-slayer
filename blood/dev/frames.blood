@@ -1,0 +1,140 @@
+/// Plays a script on the demo and writes down every cell, to compare with another build.
+///
+///     frames HOME < SCRIPT > CELLS
+namespace slayer.dev.frames
+
+struct Stage {
+    s: slayer.state.State
+    pen: slayer.draw.Pen
+    w: i64
+    h: i64
+    /// News that hasn't been told yet.
+    news: Vec<slayer.state.News> = []
+    out: str = ""
+}
+
+priv fn frame(mut t: Stage, dt: f32) needs { slayer.art.Maths, std.sys.Env } {
+    t.s.gore.step(dt, t.h.to_f32() * 2.0)
+    t.pen.buf = slayer.screen.Buf.new(t.w, t.h, slayer.screen.depth())
+    slayer.draw.draw(mut t.pen, mut t.s)
+}
+
+priv fn shot(mut t: Stage, name: str) {
+    t.out.push("== $name ${t.w}x${t.h}\n")
+    for y in 0..t.h {
+        for x in 0..t.w {
+            let c = t.pen.buf.at(x, y)
+            t.out.push("${t.pen.buf.symbol(c)}\t${c.fg}\t${c.bg}\t${c.mods}\n")
+        }
+    }
+}
+
+priv fn num(w: Vec<str>, i: u64) -> i64 { std.text.parse_i64(w[i]) ?? 0 }
+
+priv fn code(name: str) -> slayer.keys.Code {
+    match name {
+        "enter" => .Enter,
+        "esc" => .Esc,
+        "tab" => .Tab,
+        "backtab" => .BackTab,
+        "back" => .Backspace,
+        "up" => .Up,
+        "down" => .Down,
+        "left" => .Left,
+        "right" => .Right,
+        "home" => .Home,
+        "end" => .End,
+        "pgup" => .PageUp,
+        "pgdn" => .PageDown,
+        "space" => .Char(32),
+        _ => .Char(name.byte(0).to_u32()),
+    }
+}
+
+/// Does the waiting work. Everything but the last news is told right away when `half` is set.
+priv fn work(mut t: Stage, rules: slayer.rules.Rules, half: bool) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} {
+    while !t.s.orders.is_empty() || !t.news.is_empty() {
+        let orders = t.s.orders.clone()
+        t.s.orders = []
+        for o in orders {
+            let all: Vec<slayer.state.News> = []
+            slayer.tui.perform(o, rules, slayer.Progress.new(), { move n => all.push(move n) })
+            for n in move all { t.news.push(move n) }
+        }
+        while t.news.len() > (if half { 1u64 } else { 0 }) {
+            let n = t.news.remove(0) ?? return
+            t.s.hear(move n)
+        }
+        if half { return }
+    }
+}
+
+fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let home = std.os.args()[0].clone()
+    let script = std.text.from_utf8_lossy((std.sys.Stdio.read_all_bytes(1 << 20) ?? std.bytes.Bytes.new()).view_of())
+    provide { std.tasks.PoolTasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths } {
+        let cfg = slayer.config.Config.demo(home)
+        let rules = cfg.rules() ?? return
+        let t = Stage {
+            s: slayer.state.State.new(move cfg, 1000000000, 7),
+            pen: slayer.draw.Pen { buf: slayer.screen.Buf.new(1, 1, .Full), hits: slayer.draw.Hits.new() },
+            w: 80,
+            h: 24,
+        }
+        for line in script.split("\n") {
+            let w = line.split(" ")
+            match w[0] {
+                "size" => {
+                    t.w = num(w, 1)
+                    t.h = num(w, 2)
+                }
+                "motion" => { t.s.cfg.set.motion = w[1] == "1" }
+                "gore" => {
+                    t.s.cfg.set.gore = num(w, 1).to_u64()
+                    t.s.gore = slayer.gore.Gore.new(num(w, 1).to_u64(), 7)
+                }
+                "body" => { t.s.cfg.set.body_count = num(w, 1).to_u64() }
+                "work" => work(mut t, rules, false),
+                "half" => work(mut t, rules, true),
+                "step" => {
+                    // So many frames of so many milliseconds.
+                    for _ in 0..num(w, 1) {
+                        t.s.now += num(w, 2).to_u64() * 1000000
+                        slayer.tui.tidy(mut t.s)
+                        frame(mut t, num(w, 2).to_f32() / 1000.0)
+                    }
+                }
+                "key" => {
+                    let _ = slayer.tui.handle(mut t.s, mut t.pen.hits, .Key(slayer.keys.Key { code: code(w[1]), ctrl: w.len() > 2 }))
+                    frame(mut t, 0.0)
+                }
+                "type" => {
+                    for b in std.bytes.of_str(line[5..]) {
+                        let _ = slayer.tui.handle(mut t.s, mut t.pen.hits, .Key(slayer.keys.Key { code: .Char(b.to_u32()) }))
+                    }
+                    frame(mut t, 0.0)
+                }
+                "paste" => {
+                    let _ = slayer.tui.handle(mut t.s, mut t.pen.hits, .Paste(line[6..].clone()))
+                    frame(mut t, 0.0)
+                }
+                "mouse" => {
+                    let what: slayer.keys.Mouse = match w[1] {
+                        "left" => .Left,
+                        "right" => .Right,
+                        "up" => .ScrollUp,
+                        "down" => .ScrollDown,
+                        _ => .Other,
+                    }
+                    let _ = slayer.tui.handle(mut t.s, mut t.pen.hits, .Mouse { what, x: num(w, 2), y: num(w, 3) })
+                    frame(mut t, 0.0)
+                }
+                "shot" => shot(mut t, w[1]),
+                _ => {}
+            }
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str(t.out)) ?? ()
+    }
+}

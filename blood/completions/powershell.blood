@@ -1,0 +1,190 @@
+/// The tab completions for powershell.
+namespace slayer.completions
+
+pub const POWERSHELL: str = r#"
+using namespace System.Management.Automation
+using namespace System.Management.Automation.Language
+
+Register-ArgumentCompleter -Native -CommandName 'slayer' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $commandElements = $commandAst.CommandElements
+    $command = @(
+        'slayer'
+        for ($i = 1; $i -lt $commandElements.Count; $i++) {
+            $element = $commandElements[$i]
+            if ($element -isnot [StringConstantExpressionAst] -or
+                $element.StringConstantType -ne [StringConstantType]::BareWord -or
+                $element.Value.StartsWith('-') -or
+                $element.Value -eq $wordToComplete) {
+                break
+        }
+        $element.Value
+    }) -join ';'
+
+    $completions = @(switch ($command) {
+        'slayer' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('-V', '-V ', [CompletionResultType]::ParameterName, 'Print version')
+            [CompletionResult]::new('--version', '--version', [CompletionResultType]::ParameterName, 'Print version')
+            [CompletionResult]::new('scan', 'scan', [CompletionResultType]::ParameterValue, 'List the secrets in your logs. Values are never printed')
+            [CompletionResult]::new('slay', 'slay', [CompletionResultType]::ParameterValue, 'Replace the secrets in your logs with X''s')
+            [CompletionResult]::new('hunt', 'hunt', [CompletionResultType]::ParameterValue, 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy')
+            [CompletionResult]::new('apps', 'apps', [CompletionResultType]::ParameterValue, 'Show the apps, or switch some on or off')
+            [CompletionResult]::new('rules', 'rules', [CompletionResultType]::ParameterValue, 'List what it looks for')
+            [CompletionResult]::new('config', 'config', [CompletionResultType]::ParameterValue, 'Where the settings file is')
+            [CompletionResult]::new('completions', 'completions', [CompletionResultType]::ParameterValue, 'Print tab completions for your shell')
+            [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
+            break
+        }
+        'slayer;scan' {
+            [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off')
+            [CompletionResult]::new('--app', '--app', [CompletionResultType]::ParameterName, 'Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off')
+            [CompletionResult]::new('--least', '--least', [CompletionResultType]::ParameterName, 'How sure it has to be')
+            [CompletionResult]::new('-p', '-p', [CompletionResultType]::ParameterName, 'List every place, not just the count')
+            [CompletionResult]::new('--places', '--places', [CompletionResultType]::ParameterName, 'List every place, not just the count')
+            [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Print JSON. It has no values in it either')
+            [CompletionResult]::new('--check', '--check', [CompletionResultType]::ParameterName, 'Exit with 1 when something is found, for scripts')
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;slay' {
+            [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'a')
+            [CompletionResult]::new('--app', '--app', [CompletionResultType]::ParameterName, 'app')
+            [CompletionResult]::new('--least', '--least', [CompletionResultType]::ParameterName, 'least')
+            [CompletionResult]::new('--backup', '--backup', [CompletionResultType]::ParameterName, 'Copy every log to this folder first. Those copies still have the secrets in them!')
+            [CompletionResult]::new('-y', '-y', [CompletionResultType]::ParameterName, 'Don''t ask first')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Don''t ask first')
+            [CompletionResult]::new('-n', '-n', [CompletionResultType]::ParameterName, 'Show what would happen and change nothing')
+            [CompletionResult]::new('--dry-run', '--dry-run', [CompletionResultType]::ParameterName, 'Show what would happen and change nothing')
+            [CompletionResult]::new('--cursed', '--cursed', [CompletionResultType]::ParameterName, 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files')
+            [CompletionResult]::new('--live', '--live', [CompletionResultType]::ParameterName, 'Also change logs that are in use')
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;hunt' {
+            [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'a')
+            [CompletionResult]::new('--app', '--app', [CompletionResultType]::ParameterName, 'app')
+            [CompletionResult]::new('--env', '--env', [CompletionResultType]::ParameterName, 'Hunt every value in a .env file instead')
+            [CompletionResult]::new('--backup', '--backup', [CompletionResultType]::ParameterName, 'Copy every log to this folder first. Those copies still have the secrets in them!')
+            [CompletionResult]::new('--stdin', '--stdin', [CompletionResultType]::ParameterName, 'Read the secret from stdin, one per line')
+            [CompletionResult]::new('-y', '-y', [CompletionResultType]::ParameterName, 'Don''t ask first')
+            [CompletionResult]::new('--yes', '--yes', [CompletionResultType]::ParameterName, 'Don''t ask first')
+            [CompletionResult]::new('-n', '-n', [CompletionResultType]::ParameterName, 'Show what would happen and change nothing')
+            [CompletionResult]::new('--dry-run', '--dry-run', [CompletionResultType]::ParameterName, 'Show what would happen and change nothing')
+            [CompletionResult]::new('--cursed', '--cursed', [CompletionResultType]::ParameterName, 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files')
+            [CompletionResult]::new('--live', '--live', [CompletionResultType]::ParameterName, 'Also change logs that are in use')
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;apps' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('on', 'on', [CompletionResultType]::ParameterValue, 'on')
+            [CompletionResult]::new('off', 'off', [CompletionResultType]::ParameterValue, 'off')
+            [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
+            break
+        }
+        'slayer;apps;on' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;apps;off' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;apps;help' {
+            [CompletionResult]::new('on', 'on', [CompletionResultType]::ParameterValue, 'on')
+            [CompletionResult]::new('off', 'off', [CompletionResultType]::ParameterValue, 'off')
+            [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
+            break
+        }
+        'slayer;apps;help;on' {
+            break
+        }
+        'slayer;apps;help;off' {
+            break
+        }
+        'slayer;apps;help;help' {
+            break
+        }
+        'slayer;rules' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;config' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;completions' {
+            [CompletionResult]::new('--demo', '--demo', [CompletionResultType]::ParameterName, 'Use a pretend home full of made-up secrets, so you can try everything')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            break
+        }
+        'slayer;help' {
+            [CompletionResult]::new('scan', 'scan', [CompletionResultType]::ParameterValue, 'List the secrets in your logs. Values are never printed')
+            [CompletionResult]::new('slay', 'slay', [CompletionResultType]::ParameterValue, 'Replace the secrets in your logs with X''s')
+            [CompletionResult]::new('hunt', 'hunt', [CompletionResultType]::ParameterValue, 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy')
+            [CompletionResult]::new('apps', 'apps', [CompletionResultType]::ParameterValue, 'Show the apps, or switch some on or off')
+            [CompletionResult]::new('rules', 'rules', [CompletionResultType]::ParameterValue, 'List what it looks for')
+            [CompletionResult]::new('config', 'config', [CompletionResultType]::ParameterValue, 'Where the settings file is')
+            [CompletionResult]::new('completions', 'completions', [CompletionResultType]::ParameterValue, 'Print tab completions for your shell')
+            [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
+            break
+        }
+        'slayer;help;scan' {
+            break
+        }
+        'slayer;help;slay' {
+            break
+        }
+        'slayer;help;hunt' {
+            break
+        }
+        'slayer;help;apps' {
+            [CompletionResult]::new('on', 'on', [CompletionResultType]::ParameterValue, 'on')
+            [CompletionResult]::new('off', 'off', [CompletionResultType]::ParameterValue, 'off')
+            break
+        }
+        'slayer;help;apps;on' {
+            break
+        }
+        'slayer;help;apps;off' {
+            break
+        }
+        'slayer;help;rules' {
+            break
+        }
+        'slayer;help;config' {
+            break
+        }
+        'slayer;help;completions' {
+            break
+        }
+        'slayer;help;help' {
+            break
+        }
+    })
+
+    $completions.Where{ $_.CompletionText -like "$wordToComplete*" } |
+        Sort-Object -Property ListItemText
+}
+"#

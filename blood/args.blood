@@ -1,0 +1,465 @@
+/// Understands the command line, and answers mistakes the way people are used to from other tools.
+namespace slayer.args
+
+/// An option of a command. `value` is empty for a switch.
+pub struct Opt {
+    pub long: str
+    pub short: str = ""
+    pub value: str = ""
+    /// Can be given more than once.
+    pub many: bool = false
+    pub choices: str = ""
+    /// Options that belong together. Only one kind of mistake shows it.
+    pub group: str = ""
+}
+
+pub struct Command {
+    /// As it's typed after the program, like `apps on`.
+    pub name: str
+    pub help: str
+    pub opts: Vec<Opt>
+    /// A value without a name: `<SHELL>` has to be there, `[APPS]...` can be there many times.
+    pub loose: str = ""
+    pub choices: str = ""
+    pub subs: Vec<str> = []
+}
+
+/// What was asked for.
+pub struct Asked {
+    /// Empty when no command was given.
+    pub command: str
+    /// The name of an option with its value, in the order they were given.
+    pub given: Vec<(str, str)> = []
+    pub loose: Vec<str> = []
+    pub demo: bool = false
+}
+
+pub fn Asked.has(a: Asked, name: str) -> bool {
+    for g in a.given {
+        if g.0 == name { return true }
+    }
+    false
+}
+
+pub fn Asked.all(a: Asked, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in a.given {
+        if g.0 == name { out.push(g.1.clone()) }
+    }
+    out
+}
+
+pub fn Asked.value(a: Asked, name: str) -> Option<str> {
+    for g in a.given {
+        if g.0 == name { return .Some(g.1.clone()) }
+    }
+    .None
+}
+
+/// Something to print instead of going on. In text, « is bold, ‗ underlined and » back to normal.
+pub struct Answer { pub text: str, pub is_error: bool }
+
+priv const RED: str = "\u{1b}[31m"
+priv const GREEN: str = "\u{1b}[32m"
+priv const YELLOW: str = "\u{1b}[33m"
+priv const END: str = "\u{1b}[0m"
+
+priv fn wrong(s: str) -> str { "$YELLOW$s$END" }
+
+priv fn right(s: str) -> str { "$GREEN$s$END" }
+
+/// The text with or without its colours.
+pub fn painted(text: str, colours: bool) -> str {
+    if colours { return text.replace("«", "\u{1b}[1m").replace("‗", "\u{1b}[4m").replace("»", END) }
+    let out: Vec<u8> = []
+    let plain = text.replace("«", "").replace("‗", "").replace("»", "")
+    let skip = false
+    for b in std.bytes.of_str(plain) {
+        if b == 27 { skip = true }
+        if !skip { out.push(b) }
+        if b == 'm' { skip = false }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn failed(what: str, tip: str, usage: str) -> Answer {
+    let out = "«${RED}error:» $what"
+    if !tip.is_empty() { out.push("\n\n  ${GREEN}tip:$END $tip") }
+    if !usage.is_empty() { out.push("\n\n«‗Usage:» $usage") }
+    Answer { text: "$out\n\nFor more information, try '«--help»'.\n", is_error: true }
+}
+
+priv fn full(c: Command) -> str { if c.name.is_empty() { "slayer" } else { "slayer ${c.name}" } }
+
+/// How an option is written in a sentence.
+priv fn Opt.shown(o: Opt) -> str { if o.value.is_empty() { "--${o.long}" } else { "--${o.long} <${o.value}>" } }
+
+priv fn Opt.bold(o: Opt) -> str { if o.value.is_empty() { "«--${o.long}»" } else { "«--${o.long}» <${o.value}>" } }
+
+/// The usage line. With `used` it shows those options, without it `[OPTIONS]`.
+priv fn usage(c: Command, used: Vec<str>) -> str {
+    let out = "«${full(c)}»"
+    if used.is_empty() { out.push(" [OPTIONS]") }
+    for u in used {
+        for o in c.opts {
+            if o.long == u { out.push(" ${o.bold()}") }
+        }
+    }
+    if !c.loose.is_empty() { out.push(" ${c.loose}") }
+    if used.is_empty() && !c.subs.is_empty() { out.push(" [COMMAND]") }
+    out
+}
+
+/// The usage line after a value that a switch doesn't take: whole groups, once one of theirs was given.
+priv fn grouped(c: Command, asked: Asked, name: str, pending: bool) -> str {
+    let groups: Vec<str> = []
+    let used: Vec<str> = []
+    for i in 0..asked.given.len() - (if pending { 1u64 } else { 0 }) {
+        for o in c.opts {
+            if o.long != asked.given[i].0 { continue }
+            if o.group.is_empty() { used.push(o.long.clone()) }
+            let there = o.group.is_empty()
+            for x in groups {
+                if x == o.group { there = true }
+            }
+            if !there { groups.push(o.group.clone()) }
+        }
+    }
+    for o in c.opts {
+        if o.long != name { continue }
+        let covered = false
+        for x in groups {
+            if x == o.group { covered = true }
+        }
+        if !covered { used.push(name.clone()) }
+    }
+    let out = "«${full(c)}»"
+    for u in used {
+        for o in c.opts {
+            if o.long == u { out.push(" ${o.bold()}") }
+        }
+    }
+    for x in groups {
+        out.push(" <")
+        let first = true
+        for o in c.opts {
+            if o.group != x { continue }
+            if !first { out.push("|") }
+            first = false
+            out.push(o.shown())
+        }
+        out.push(">")
+    }
+    if !c.loose.is_empty() { out.push(" ${c.loose}") }
+    out
+}
+
+/// How alike two words are, from 0 to 1 (Jaro's measure).
+priv fn alike(a: str, b: str) -> f64 {
+    let (n, m) = (a.len(), b.len())
+    if n == 0 || m == 0 { return if n == m { 1.0 } else { 0.0 } }
+    let range = slayer.ascii.less(slayer.ascii.max(n, m) / 2, 1)
+    let used_a: Vec<bool> = Vec.filled(n, false)
+    let used_b: Vec<bool> = Vec.filled(m, false)
+    let same: u64 = 0
+    for i in 0..n {
+        for j in slayer.ascii.less(i, range)..slayer.ascii.max(slayer.ascii.min(m, i + range + 1), slayer.ascii.less(i, range)) {
+            if a.byte(i) == b.byte(j) && !used_b[j] {
+                used_a[i] = true
+                used_b[j] = true
+                same += 1
+                break
+            }
+        }
+    }
+    if same == 0 { return 0.0 }
+    let moved: u64 = 0
+    let j: u64 = 0
+    for i in 0..n {
+        if !used_a[i] { continue }
+        while !used_b[j] { j += 1 }
+        if a.byte(i) != b.byte(j) { moved += 1 }
+        j += 1
+    }
+    let s = same.to_f64()
+    (s / n.to_f64() + s / m.to_f64() + (same - moved / 2).to_f64() / s) / 3.0
+}
+
+/// The words that are much like `v`, the likeliest last.
+priv fn near(v: str, words: Vec<str>) -> Vec<str> {
+    let found: Vec<(f64, str)> = []
+    for w in words {
+        let x = alike(v, w)
+        if x <= 0.7 { continue }
+        let at: u64 = 0
+        while at < found.len() && found[at].0 <= x { at += 1 }
+        found.insert(at, (x, w.clone())) ?? ()
+    }
+    let out: Vec<str> = []
+    for f in found { out.push(f.1.clone()) }
+    out
+}
+
+priv fn listed(choices: str) -> str {
+    if choices.is_empty() { return "" }
+    let out = "\n  [possible values: "
+    let first = true
+    for c in choices.split(" ") {
+        if !first { out.push(", ") }
+        first = false
+        out.push(right(c))
+    }
+    "$out]"
+}
+
+priv fn missing_value(shown: str, choices: str) -> Answer {
+    failed("a value is required for '${wrong(shown)}' but none was supplied${listed(choices)}", "", "")
+}
+
+priv fn bad_choice(v: str, shown: str, choices: str) -> Option<Answer> {
+    if choices.is_empty() { return .None }
+    if v.is_empty() { return .Some(missing_value(shown, choices)) }
+    let all = choices.split(" ")
+    for c in all {
+        if c == v { return .None }
+    }
+    let close = near(v, all)
+    let tip = if close.is_empty() { "" } else { "a similar value exists: '${right(close[close.len() - 1])}'" }
+    .Some(failed("invalid value '${wrong(v)}' for '«$shown»'${listed(choices)}", tip, ""))
+}
+
+priv fn longs(c: Command) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in c.opts { out.push(o.long.clone()) }
+    out
+}
+
+/// An option nobody knows, maybe a slip of the finger.
+priv fn unknown_long(all: Vec<Command>, c: Command, name: str, asked: Asked, rest: [str], trailing: bool) -> Answer {
+    let what = "unexpected argument '${wrong("--$name")}' found"
+    let used: Vec<str> = []
+    for g in asked.given {
+        let seen = false
+        for u in used {
+            if u == g.0 { seen = true }
+        }
+        if !seen { used.push(g.0.clone()) }
+    }
+    let close = near(name, longs(c))
+    if !close.is_empty() {
+        let best = close[close.len() - 1].clone()
+        let there = false
+        for u in used {
+            if u == best { there = true }
+        }
+        if !there { used.push(best.clone()) }
+        return failed(what, "a similar argument exists: '${right("--$best")}'", usage(c, used))
+    }
+    // It may belong to a command that comes later on the line.
+    for r in rest {
+        for s in all {
+            if c.subs.is_empty() || s.name != (if c.name.is_empty() { r.clone() } else { "${c.name} $r" }) { continue }
+            let there = near(name, longs(s))
+            if !there.is_empty() {
+                return failed(what, "'${right("$r --${there[there.len() - 1]}")}' exists", usage(c, used))
+            }
+        }
+    }
+    let tip = if c.loose.is_empty() || trailing { "" } else { "to pass '${wrong("--$name")}' as a value, use '${right("-- --$name")}'" }
+    failed(what, tip, usage(c, used))
+}
+
+priv fn number_of(all: Vec<Command>, name: str) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_flag(a: str) -> bool { a.starts_with("-") && a != "-" }
+
+/// `help`, with the commands after it.
+priv fn help(all: Vec<Command>, from: str, words: [str]) -> Answer {
+    let name = from.clone()
+    for i in 0..words.len() {
+        let w = words[i].clone()
+        let next = if name.is_empty() { w.clone() } else { "$name $w" }
+        let c: view Command = all[number_of(all, name) ?? 0]
+        if w == "help" && !c.subs.is_empty() { return Answer { text: if name.is_empty() { slayer.help.HELP } else { slayer.help.APPS_HELP }, is_error: false } }
+        if number_of(all, next).is_none() || next.is_empty() { return failed("unrecognized subcommand '${wrong(w)}'", "", usage(c, [])) }
+        name = next
+    }
+    Answer { text: all[number_of(all, name) ?? 0].help.clone(), is_error: false }
+}
+
+@derive(Copy)
+priv struct State {
+    at: u64 = 0
+    command: u64 = 0
+    trailing: bool = false
+    /// The last option took its value from the next word, so another value could still follow.
+    pending: bool = false
+}
+
+/// Reads the arguments. Fails with what to print when there's nothing to run.
+pub fn parse(all: Vec<Command>, version: str, args: Vec<str>) -> Asked fails { Answer } {
+    let s = State {}
+    let asked = Asked { command: "" }
+    while s.at < args.len() {
+        let a = args[s.at].clone()
+        s.at += 1
+        let c: view Command = all[s.command]
+        if !s.trailing {
+            if !c.subs.is_empty() {
+                let next = if c.name.is_empty() { a.clone() } else { "${c.name} $a" }
+                if a == "help" { fail help(all, c.name, args.view_of()[s.at..]) }
+                if !a.is_empty() && number_of(all, next) is .Some(n) {
+                    s.command = n
+                    asked = Asked { command: next, demo: asked.demo || asked.has("demo") }
+                    continue
+                }
+            }
+            if a == "--" {
+                s.trailing = true
+                continue
+            }
+            if a.starts_with("--") {
+                long(all, c, version, args, mut s, mut asked, a[2..].clone())?
+                continue
+            }
+            if is_flag(a) {
+                short(c, version, args, mut s, mut asked, a)?
+                continue
+            }
+        }
+        loose(all, c, s.trailing, mut asked, a)?
+    }
+    let c: view Command = all[s.command]
+    if c.loose.starts_with("<") && asked.loose.is_empty() {
+        let used: Vec<str> = []
+        for g in asked.given { used.push(g.0.clone()) }
+        let line = "«${full(c)}»"
+        for u in used { line.push(" «--$u»") }
+        fail failed("the following required arguments were not provided:\n  ${right(c.loose)}", "", "$line ${c.loose}")
+    }
+    if !asked.loose.is_empty() && bad_choice(asked.loose[0], c.loose, c.choices) is .Some(f) { fail f.clone() }
+    asked.demo = asked.demo || asked.has("demo")
+    asked
+}
+
+priv fn loose(all: Vec<Command>, c: Command, trailing: bool, mut asked: Asked, a: str) fails { Answer } {
+    if c.loose.ends_with("...") || (!c.loose.is_empty() && asked.loose.is_empty()) {
+        asked.loose.push(a.clone())
+        return
+    }
+    if !c.subs.is_empty() {
+        let next = if c.name.is_empty() { a.clone() } else { "${c.name} $a" }
+        if trailing && !a.is_empty() && (number_of(all, next).is_some() || a == "help") {
+            fail failed(
+                "unexpected argument '${wrong(a)}' found",
+                "subcommand '${right(a)}' exists; to use it, remove the '${wrong("--")}' before it",
+                usage(c, []),
+            )
+        }
+        let names = c.subs.clone()
+        names.push("help")
+        let close = near(a, names)
+        let tip = ""
+        if !close.is_empty() {
+            tip = if close.len() == 1 { "a similar subcommand exists: " } else { "some similar subcommands exist: " }
+            for i in 0..close.len() {
+                if i > 0 { tip.push(", ") }
+                tip.push("'${right(close[i])}'")
+            }
+        }
+        fail failed("unrecognized subcommand '${wrong(a)}'", tip, usage(c, []))
+    }
+    fail failed("unexpected argument '${wrong(a)}' found", "", usage(c, []))
+}
+
+/// Puts an option on the list, once it's sure that it fits.
+priv fn take(c: Command, o: Opt, mut asked: Asked, value: str) fails { Answer } {
+    if !o.many && asked.has(o.long) {
+        fail failed("the argument '${wrong(o.shown())}' cannot be used multiple times", "", usage(c, []))
+    }
+    // An empty path is no path.
+    if value.is_empty() && (o.value == "FILE" || o.value == "FOLDER") { fail missing_value(o.shown(), "") }
+    if bad_choice(value, o.shown(), o.choices) is .Some(f) { fail f.clone() }
+    asked.given.push((o.long.clone(), value.clone()))
+}
+
+priv fn special(c: Command, version: str, name: str) fails { Answer } {
+    if name == "help" { fail Answer { text: c.help.clone(), is_error: false } }
+    if name == "version" { fail Answer { text: "slayer $version\n", is_error: false } }
+}
+
+/// The value after an option.
+priv fn following(o: Opt, args: Vec<str>, mut s: State) -> str fails { Answer } {
+    if s.at >= args.len() || is_flag(args[s.at]) { fail missing_value(o.shown(), o.choices) }
+    s.at += 1
+    s.pending = true
+    args[s.at - 1].clone()
+}
+
+priv fn long(all: Vec<Command>, c: Command, version: str, args: Vec<str>, mut s: State, mut asked: Asked, text: str) fails { Answer } {
+    let cut = std.text.find(text, "=") ?? text.len()
+    let name = text[..cut].clone()
+    for o in c.opts {
+        if o.long != name { continue }
+        if o.value.is_empty() {
+            if cut < text.len() {
+                fail failed(
+                    "unexpected value '${wrong(text[cut + 1..].clone())}' for '«--$name»' found; no more were expected",
+                    "",
+                    grouped(c, asked, name, s.pending),
+                )
+            }
+            special(c, version, name)?
+            s.pending = false
+            take(c, o, mut asked, "")?
+        } else {
+            s.pending = false
+            let v = if cut < text.len() { text[cut + 1..].clone() } else { following(o, args, mut s)? }
+            take(c, o, mut asked, v)?
+        }
+        return
+    }
+    fail unknown_long(all, c, name, asked, args.view_of()[s.at..], s.trailing)
+}
+
+priv fn short(c: Command, version: str, args: Vec<str>, mut s: State, mut asked: Asked, text: str) fails { Answer } {
+    let letters: Vec<str> = []
+    for ch in text[1..].clone().chars() {
+        let one = ""
+        one.push_char(ch)
+        letters.push(one)
+    }
+    let i: u64 = 0
+    while i < letters.len() {
+        let found: Option<Opt> = .None
+        for o in c.opts {
+            if o.short == letters[i] { found = .Some(o.clone()) }
+        }
+        let .Some(o) = found else {
+            let tip = if c.loose.is_empty() { "" } else { "to pass '${wrong(text)}' as a value, use '${right("-- $text")}'" }
+            fail failed("unexpected argument '${wrong("-${letters[i]}")}' found", tip, usage(c, []))
+        }
+        i += 1
+        if o.value.is_empty() {
+            special(c, version, o.long)?
+            s.pending = false
+            take(c, o, mut asked, "")?
+            continue
+        }
+        s.pending = false
+        let v = ""
+        if i < letters.len() {
+            if letters[i] == "=" { i += 1 }
+            for k in i..letters.len() { v.push(letters[k]) }
+        } else {
+            v = following(o, args, mut s)?
+        }
+        take(c, o, mut asked, v)?
+        return
+    }
+}

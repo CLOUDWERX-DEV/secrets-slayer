@@ -1,0 +1,438 @@
+/// Finds what's wrong with a settings file that can't be read, and says it the way Rust's TOML library does. Mistakes in how
+/// the lines are put together come first, wherever they are, and only then the ones inside a name or a value.
+namespace slayer.mistake
+
+/// A name on the left side, as it's meant.
+@derive(Copy)
+priv struct Part { from: u64, to: u64 }
+
+priv struct Reader {
+    b: Vec<u8>
+    words: Vec<Word>
+    at: u64 = 0
+    /// The first mistake in how it's put together, and the first one inside something.
+    shape: Option<Mistake> = .None
+    inside: Option<Mistake> = .None
+    /// What every name that was used so far stands for, and which table the lines go in now.
+    known: std.Map<str, str>
+    table: str = ""
+    /// A `[[name]]` that can't be one. It only counts once its lines are over.
+    late: Option<Mistake> = .None
+}
+
+priv fn shape(mut r: Reader, from: u64, to: u64, what: str) {
+    if r.shape.is_none() { r.shape = bad(from, to, what) }
+}
+
+priv fn inside(mut r: Reader, m: Option<Mistake>) {
+    if r.inside.is_none() && m.is_some() { r.inside = m.clone() }
+}
+
+/// The first mistake in a file, if there's one.
+pub fn find(text: str) -> Option<Mistake> {
+    let b = slayer.ascii.owned(std.bytes.of_str(text))
+    let r = Reader { words: words(b), b, known: std.Map.new() }
+    while r.now().kind != '$' {
+        let w = r.take()
+        let k = w.kind
+        if k == '[' {
+            header(mut r, w)
+        } else if k == ']' {
+            shape(mut r, w.from, w.from, "missing table open, expected `[`")
+            rest(mut r)
+        } else if k == ',' || k == '{' || k == '}' {
+            shape(mut r, w.from, w.from, "invalid key-value pair, expected key")
+            rest(mut r)
+        } else if k == 'w' || k == 'n' {
+            blank(mut r, w)
+        } else if k == 'c' {
+            comment(mut r, w)
+        } else {
+            line(mut r, w)
+        }
+    }
+    end_table(mut r)
+    if r.shape.is_some() { r.shape.clone() } else { r.inside.clone() }
+}
+
+priv fn Reader.now(r: Reader) -> Word { r.words[r.at] }
+
+/// The next word. The end of the file stays where it is.
+priv fn Reader.take(mut r: Reader) -> Word {
+    let w = r.words[r.at]
+    if w.kind != '$' { r.at += 1 }
+    w
+}
+
+priv fn Reader.skip(mut r: Reader) { if r.now().kind == 'w' { r.at += 1 } }
+
+/// Where the last word that says something ends.
+priv fn Reader.last(r: Reader) -> u64 {
+    let i = r.at
+    while i > 0 {
+        i -= 1
+        let k = r.words[i].kind
+        if k != 'w' && k != 'c' && k != 'n' && k != '$' { return r.words[i].to }
+    }
+    0
+}
+
+priv fn blank(mut r: Reader, w: Word) {
+    if w.kind == 'w' { return }
+    if in_blank(r.b, w) is .Some(m) { shape(mut r, m.from, m.to, m.what) }
+}
+
+priv fn comment(mut r: Reader, w: Word) {
+    blank(mut r, w)
+    if r.now().kind != '$' { blank(mut r, r.take()) }
+}
+
+/// Skips what's left of a line that makes no sense.
+priv fn rest(mut r: Reader) {
+    while true {
+        let w = r.take()
+        if w.kind == 'c' { comment(mut r, w) } else { if w.kind == 'n' { blank(mut r, w) } }
+        if w.kind == 'c' || w.kind == 'n' || w.kind == '$' { return }
+    }
+}
+
+/// Nothing but a comment may come after a value or a header.
+priv fn over(mut r: Reader) {
+    r.skip()
+    let w = r.take()
+    if w.kind == 'c' {
+        comment(mut r, w)
+    } else if w.kind == 'n' {
+        blank(mut r, w)
+    } else if w.kind != '$' {
+        shape(mut r, w.from, w.from, "unexpected key or value, expected newline, `#`")
+        rest(mut r)
+    }
+}
+
+priv fn is_text(k: u8) -> bool { k == '\'' || k == '"' || k == 'L' || k == 'B' }
+
+/// Looks at a name. A missing one is an empty one.
+priv fn name(mut r: Reader, mut path: Vec<Part>, w: Word) {
+    if w.kind == 'L' || w.kind == 'B' {
+        let what = if w.kind == 'L' { "literal" } else { "basic" }
+        inside(mut r, bad(w.from, w.to, "keys cannot be multi-line $what strings, expected basic string, literal string"))
+    }
+    if is_text(w.kind) { inside(mut r, in_text(r.b, w)) } else { inside(mut r, in_name(r.b, w.from, w.to)) }
+    path.push(Part { from: w.from, to: w.to })
+}
+
+priv fn none_at(at: u64) -> Word { Word { kind: 'a', from: at, to: at } }
+
+/// More names with dots in front. False when one is missing.
+priv fn dots(mut r: Reader, mut path: Vec<Part>) -> bool {
+    r.skip()
+    while r.now().kind == '.' {
+        r.at += 1
+        r.skip()
+        while r.now().kind == '.' {
+            name(mut r, mut path, none_at(r.now().from))
+            r.at += 1
+            r.skip()
+        }
+        let w = r.now()
+        if w.kind != 'a' && !is_text(w.kind) {
+            name(mut r, mut path, none_at(w.from))
+            return false
+        }
+        r.at += 1
+        name(mut r, mut path, w)
+        r.skip()
+    }
+    true
+}
+
+/// `[name]` and `[[name]]`.
+priv fn header(mut r: Reader, open: Word) {
+    end_table(mut r)
+    let many = r.now().kind == '['
+    if many { r.at += 1 }
+    r.skip()
+    let path: Vec<Part> = []
+    let whole = true
+    while r.now().kind == '.' {
+        name(mut r, mut path, none_at(r.now().from))
+        r.at += 1
+        r.skip()
+    }
+    let w = r.now()
+    if w.kind == 'a' || is_text(w.kind) {
+        r.at += 1
+        name(mut r, mut path, w)
+        whole = dots(mut r, mut path)
+    } else {
+        name(mut r, mut path, none_at(w.from))
+        whole = false
+    }
+    r.skip()
+    let closed = false
+    if r.now().kind == ']' {
+        let c = r.take()
+        closed = !many || r.now().kind == ']'
+        if many && closed { r.at += 1 }
+        if !closed { shape(mut r, c.to, c.to, "unclosed array table, expected `]`") }
+    } else if whole {
+        let i = r.last()
+        shape(mut r, i, i, if many { "unclosed array table, expected `]]`" } else { "unclosed table, expected `]`" })
+    }
+    if closed { over(mut r) } else { rest(mut r) }
+    start_table(mut r, path, many)
+}
+
+/// `name = value`.
+priv fn line(mut r: Reader, w: Word) {
+    let path: Vec<Part> = []
+    if w.kind == '=' || w.kind == '.' {
+        name(mut r, mut path, none_at(w.from))
+        r.at -= 1
+    } else {
+        name(mut r, mut path, w)
+    }
+    if w.kind != '=' { let _ = dots(mut r, mut path) }
+    r.skip()
+    if r.now().kind != '=' {
+        let i = r.now().from
+        shape(mut r, i, i, if w.kind == '.' { "missing value for key, expected `=`" } else { "key with no value, expected `=`" })
+        rest(mut r)
+        return
+    }
+    r.at += 1
+    r.skip()
+    let kind = value(mut r)
+    let table = r.table.clone()
+    over(mut r)
+    put(mut r, table, path, kind)
+}
+
+/// Reads one value and says what it is.
+priv fn value(mut r: Reader) -> str {
+    while r.now().kind == '=' {
+        let w = r.take()
+        shape(mut r, w.from, w.to, "extra `=`, expected nothing")
+    }
+    let w = r.take()
+    let k = w.kind
+    if k == '{' { return braces(mut r, w) }
+    if k == '[' { return list(mut r, w) }
+    if k == '}' {
+        shape(mut r, w.from, w.from, "missing inline table opening, expected `{`")
+        return "inline table"
+    }
+    if k == ']' {
+        shape(mut r, w.from, w.from, "missing array opening, expected `[`")
+        return "array"
+    }
+    if k == 'c' || k == ',' || k == 'n' || k == '$' || k == 'w' {
+        if k != '$' { r.at -= 1 }
+        return empty(mut r, w.from)
+    }
+    scalar(mut r, w)
+}
+
+priv fn empty(mut r: Reader, at: u64) -> str {
+    inside(mut r, in_value(r.b, at, at).wrong)
+    "string"
+}
+
+priv fn scalar(mut r: Reader, w: Word) -> str {
+    if is_text(w.kind) {
+        inside(mut r, in_text(r.b, w))
+        return "string"
+    }
+    let to = w.to
+    while true {
+        let k = r.now().kind
+        if k == '.' || k == 'a' {
+            to = r.take().to
+        } else if k == 'w' && r.words[r.at + 1].kind == 'a' {
+            to = r.words[r.at + 1].to
+            r.at += 2
+        } else {
+            break
+        }
+    }
+    let j = in_value(r.b, w.from, to)
+    inside(mut r, j.wrong)
+    j.kind
+}
+
+priv fn list(mut r: Reader, open: Word) -> str {
+    let full = false
+    while r.now().kind != '$' {
+        let w = r.take()
+        let k = w.kind
+        if k == 'c' {
+            comment(mut r, w)
+        } else if k == 'w' || k == 'n' {
+            blank(mut r, w)
+        } else if k == ',' {
+            if !full { shape(mut r, w.from, w.to, "extra comma in array, expected value") }
+            full = false
+        } else if k == '=' {
+            shape(mut r, w.from, w.to, "unexpected `=` in array, expected value, `]`")
+        } else if k == ']' {
+            return "array"
+        } else {
+            if full { shape(mut r, w.from, w.from, "missing comma between array elements, expected `,`") }
+            full = true
+            r.at -= 1
+            let _ = value(mut r)
+        }
+    }
+    let i = r.last()
+    shape(mut r, i, i, "unclosed array, expected `]`")
+    "array"
+}
+
+/// What a table in braces waits for.
+priv const WANTS: [str; 4] = ["key", "`=`", "value", "`,`"]
+
+priv fn braces(mut r: Reader, open: Word) -> str {
+    let want: u64 = 0
+    let path: Vec<Part> = []
+    let kind = ""
+    // Its names live in a table of their own.
+    let own = "{${open.from}}"
+    while r.now().kind != '$' {
+        let w = r.take()
+        let k = w.kind
+        let hoped = WANTS[want]
+        if k == 'c' {
+            comment(mut r, w)
+        } else if k == 'w' || k == 'n' {
+            blank(mut r, w)
+        } else if k == ',' {
+            if want != 3 {
+                shape(mut r, w.from, w.from, "extra comma in inline table, expected $hoped")
+            } else {
+                put(mut r, own, path, kind)
+                path = []
+                want = 0
+            }
+        } else if k == '=' {
+            if want == 0 { name(mut r, mut path, none_at(w.from)) }
+            if want > 1 { shape(mut r, w.from, w.from, "extra assignment between key-value pairs, expected $hoped") } else { want = 2 }
+        } else if k == '}' {
+            if want == 1 || want == 2 { inside(mut r, in_text(r.b, Word { kind: '\'', from: w.from, to: w.from })) }
+            if !path.is_empty() { put(mut r, own, path, kind) }
+            return "inline table"
+        } else if k == ']' && want != 2 {
+            shape(mut r, w.from, w.from, "invalid inline table element, expected $hoped")
+        } else if (k == '{' || k == '[') && (want == 0 || want == 3) {
+            shape(mut r, w.from, w.from, "missing key for inline table element, expected $hoped")
+            close(mut r, if k == '{' { '}' } else { ']' })
+        } else if want == 1 || want == 2 {
+            if want == 1 { shape(mut r, w.from, w.from, "missing assignment between key-value pairs, expected $hoped") }
+            r.at -= 1
+            kind = value(mut r)
+            want = 3
+        } else {
+            if want == 3 { shape(mut r, w.from, w.from, "missing comma between key-value pairs, expected $hoped") }
+            path = []
+            if k == '.' {
+                name(mut r, mut path, none_at(w.from))
+                r.at -= 1
+            } else {
+                name(mut r, mut path, w)
+            }
+            let _ = dots(mut r, mut path)
+            want = 1
+        }
+    }
+    let i = r.last()
+    shape(mut r, i, i, "unclosed inline table, expected `}`")
+    "inline table"
+}
+
+/// Skips to the bracket that closes something that shouldn't be there.
+priv fn close(mut r: Reader, with: u8) {
+    let (square, curly): (u64, u64) = (0, 0)
+    while r.now().kind != '$' {
+        let w = r.take()
+        let k = w.kind
+        if (k == ']' && with == k && square == 0) || (k == '}' && with == k && curly == 0) { return }
+        if k == 'c' { comment(mut r, w) } else if k == 'n' { blank(mut r, w) }
+        if k == '[' { square += 1 }
+        if k == '{' { curly += 1 }
+        if k == ']' { square = slayer.ascii.less(square, 1) }
+        if k == '}' { curly = slayer.ascii.less(curly, 1) }
+    }
+}
+
+/// A name without its quotes. Only simple ones matter, because a name with a mistake in it was told already.
+priv fn plain(r: Reader, p: Part) -> str {
+    let s = std.text.from_utf8_lossy(r.b.view_of()[p.from..p.to])
+    if s.len() < 2 || (!s.starts_with("\"") && !s.starts_with("'")) { return s }
+    let v = toml.parse("v = $s") ?? return s
+    if v.get("v") is .Some(.Str { v: t }) { t.clone() } else { s }
+}
+
+/// Goes down a path of names from a table. None when something is in the way, which was told then.
+priv fn down(mut r: Reader, table: str, path: Vec<Part>, dotted: bool) -> Option<str> {
+    let at = table.clone()
+    for i in 0..slayer.ascii.less(path.len(), 1) {
+        at = "$at\0${plain(r, path[i])}"
+        let kind = r.known.lookup(at) ?? ""
+        if kind.is_empty() {
+            r.known.insert(at.clone(), if dotted { "dotted" } else { "implied" })
+        } else if kind.starts_with("many") {
+            at = "$at${kind[4..]}"
+        } else if kind == "inline table" || kind == "array" || !(kind == "dotted" || kind == "implied" || kind == "table") {
+            inside(mut r, bad(path[i].from, path[i].to, "cannot extend value of type $kind with a dotted key"))
+            return .None
+        } else if dotted && kind == "table" {
+            inside(mut r, bad(path[i].from, path[i].to, "duplicate key"))
+            return .None
+        } else if dotted {
+            r.known.insert(at.clone(), "dotted")
+        }
+    }
+    .Some(at)
+}
+
+priv fn put(mut r: Reader, table: str, path: Vec<Part>, kind: str) {
+    if path.is_empty() { return }
+    let p = path[path.len() - 1]
+    let parent = down(mut r, table, path, path.len() > 1) ?? return
+    let key = "$parent\0${plain(r, p)}"
+    if r.known.contains(key) { inside(mut r, bad(p.from, p.to, "duplicate key")) } else { r.known.insert(key, kind.clone()) }
+}
+
+priv fn start_table(mut r: Reader, path: Vec<Part>, many: bool) {
+    let p = path[path.len() - 1]
+    let before = r.inside.clone()
+    let parent = down(mut r, "", path, false)
+    if many && parent.is_none() {
+        r.late = r.inside.clone()
+        r.inside = before
+        r.table = "?late${p.from}"
+        return
+    }
+    let key = "${parent ?? "?${p.from}"}\0${plain(r, p)}"
+    let kind = r.known.lookup(key) ?? ""
+    if many {
+        let n: u64 = if kind.starts_with("many") { std.text.parse_u64(kind[5..]) ?? 0 } else { 0 }
+        if !kind.is_empty() && !kind.starts_with("many") {
+            r.late = bad(p.from, p.to, "duplicate key")
+            r.table = "?late${p.from}"
+            return
+        }
+        r.known.insert(key.clone(), "many#${n + 1}")
+        r.table = "$key#${n + 1}"
+        return
+    }
+    if !kind.is_empty() && kind != "implied" { inside(mut r, bad(p.from, p.to, "duplicate key")) }
+    r.known.insert(key.clone(), "table")
+    r.table = key
+}
+
+priv fn end_table(mut r: Reader) {
+    let late = r.late.clone()
+    r.late = .None
+    inside(mut r, late)
+}

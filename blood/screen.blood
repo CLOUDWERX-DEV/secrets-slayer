@@ -1,0 +1,303 @@
+/// The cells of the screen, and how to bring a terminal from one frame to the next.
+namespace slayer.screen
+
+/// A box of cells.
+@derive(Copy, Eq)
+pub struct Rect { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.right(r: Rect) -> i64 { r.x + r.w }
+
+pub fn Rect.bottom(r: Rect) -> i64 { r.y + r.h }
+
+pub fn Rect.has(r: Rect, x: i64, y: i64) -> bool { x >= r.x && y >= r.y && x < r.right() && y < r.bottom() }
+
+/// One line of a box.
+pub fn Rect.line(r: Rect, y: i64) -> Rect { Rect { x: r.x, y: r.y + y, w: r.w, h: if y < r.h { 1 } else { 0 } } }
+
+pub fn Rect.wide(r: Rect, w: i64) -> Rect { Rect { x: r.x, y: r.y, w, h: r.h } }
+
+@derive(Copy, Eq)
+pub enum Depth { Full, Table, None }
+
+/// How many colours the terminal has.
+pub fn depth() -> Depth needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("NO_COLOR").is_some() { return .None }
+    let color = std.sys.Env.var("COLORTERM") ?? ""
+    if color == "truecolor" || color == "24bit" { return .Full }
+    let term = std.sys.Env.var("TERM") ?? ""
+    for t in ["direct", "kitty", "ghostty", "alacritty", "wezterm", "foot"] {
+        if term.contains(t) { return .Full }
+    }
+    .Table
+}
+
+pub const BOLD: u8 = 1
+pub const REVERSED: u8 = 2
+
+@derive(Copy)
+pub struct Style { pub fg: u32, pub bg: u32, pub mods: u8 = 0 }
+
+pub fn on(fg: u32, bg: u32) -> Style { Style { fg, bg } }
+
+pub fn Style.bold(s: Style) -> Style { Style { fg: s.fg, bg: s.bg, mods: s.mods | BOLD } }
+
+pub fn Style.bold_if(s: Style, yes: bool) -> Style { if yes { s.bold() } else { s } }
+
+pub fn Style.with(s: Style, mods: u8) -> Style { Style { fg: s.fg, bg: s.bg, mods: s.mods | mods } }
+
+priv const RGB: u32 = 0x2000000
+priv const TABLE: u32 = 0x1000000
+/// Symbols from here on are in the list of long ones.
+priv const LONG: u32 = 0x110000
+
+/// Colours are 0 for the terminal's own, or one of the 256, or red, green and blue.
+@derive(Copy, Eq)
+pub struct Cell { pub ch: u32 = 32, pub fg: u32 = 0, pub bg: u32 = 0, pub mods: u8 = 0 }
+
+pub struct Buf {
+    pub w: i64
+    pub h: i64
+    pub depth: Depth
+    priv cells: Vec<Cell>
+    /// Symbols made of more than one character.
+    priv long: Vec<str> = []
+}
+
+pub fn Buf.new(w: i64, h: i64, depth: Depth) -> Buf { Buf { w, h, depth, cells: Vec.filled((w * h).to_u64(), Cell {}) } }
+
+pub fn Buf.area(b: Buf) -> Rect { rect(0, 0, b.w, b.h) }
+
+@inline priv fn Buf.index(b: Buf, x: i64, y: i64) -> u64 { (y * b.w + x).to_u64() }
+
+priv fn Buf.has(b: Buf, x: i64, y: i64) -> bool { x >= 0 && y >= 0 && x < b.w && y < b.h }
+
+pub fn Buf.at(b: Buf, x: i64, y: i64) -> Cell { b.cells[b.index(x, y)] }
+
+pub fn Buf.symbol(b: Buf, c: Cell) -> str {
+    if c.ch >= LONG { return b.long[(c.ch - LONG).to_u64()].clone() }
+    let s = ""
+    s.push_char(std.text.Char(c.ch))
+    s
+}
+
+/// The closest of the 256 colours: the cube, or the greys for the near blacks.
+pub fn nearest(c: u32) -> u32 {
+    let steps: [i64; 6] = [0, 95, 135, 175, 215, 255]
+    let parts: [i64; 3] = [(c >> 16).to_i64(), (c >> 8 & 255).to_i64(), (c & 255).to_i64()]
+    let (cube, far_cube, far_grey, sum): (i64, i64, i64, i64) = (0, 0, 0, parts[0] + parts[1] + parts[2])
+    let grey = slayer.art.high_int(slayer.art.low_int(sum / 3 - 8, 230), 0) / 10
+    let level = 8 + grey * 10
+    for v in parts {
+        let best: u64 = 0
+        for i in 1..6u64 {
+            if (steps[i] - v).abs() < (steps[best] - v).abs() { best = i }
+        }
+        cube = cube * 6 + best.to_i64()
+        far_cube += (steps[best] - v) * (steps[best] - v)
+        far_grey += (level - v) * (level - v)
+    }
+    if far_grey < far_cube { (232 + grey).to_u32() } else { (16 + cube).to_u32() }
+}
+
+pub fn ink(d: Depth, c: u32) -> u32 {
+    match d {
+        .Full => c | RGB,
+        .Table => nearest(c) | TABLE,
+        .None => 0,
+    }
+}
+
+/// Whether there's any colour at all. Without it, what's selected has to show another way.
+pub fn Buf.colorless(b: Buf) -> bool { b.depth == Depth.None }
+
+/// One block of a drawing. Outside the screen nothing happens.
+pub fn Buf.block(mut b: Buf, x: i64, y: i64, ch: u32, fg: u32) {
+    if !b.has(x, y) { return }
+    let i = b.index(x, y)
+    b.cells[i].ch = ch
+    b.cells[i].fg = ink(b.depth, fg)
+}
+
+pub fn Buf.back(mut b: Buf, x: i64, y: i64, bg: u32) {
+    if !b.has(x, y) { return }
+    let i = b.index(x, y)
+    b.cells[i].bg = ink(b.depth, bg)
+}
+
+/// Changes the background only where it's `from`.
+pub fn Buf.stain(mut b: Buf, x: i64, y: i64, from: u32, to: u32) {
+    if b.has(x, y) && !b.colorless() && b.at(x, y).bg == ink(b.depth, from) { b.back(x, y, to) }
+}
+
+pub fn Buf.is_blank(b: Buf, x: i64, y: i64) -> bool { b.has(x, y) && b.at(x, y).ch == 32 }
+
+pub fn Buf.fill(mut b: Buf, r: Rect, bg: u32) {
+    let c = Cell { bg: ink(b.depth, bg) }
+    for y in slayer.art.high_int(r.y, 0)..slayer.art.high_int(slayer.art.low_int(r.bottom(), b.h), 0) {
+        for x in slayer.art.high_int(r.x, 0)..slayer.art.high_int(slayer.art.low_int(r.right(), b.w), 0) {
+            let i = b.index(x, y)
+            b.cells[i] = c
+        }
+    }
+}
+
+priv fn dim(d: Depth, c: u32, plain: u32) -> u32 {
+    if c >= RGB { return ink(d, slayer.art.mix(c & 0xFFFFFF, slayer.art.PIT, 0.7)) }
+    if c >= TABLE { ink(d, slayer.art.mix(plain, slayer.art.PIT, 0.4)) } else { c }
+}
+
+/// Makes everything that's there go dark.
+pub fn Buf.darken(mut b: Buf, r: Rect) {
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            let i = b.index(x, y)
+            let c = b.cells[i]
+            b.cells[i].fg = dim(b.depth, c.fg, slayer.art.DUST)
+            b.cells[i].bg = dim(b.depth, c.bg, slayer.art.PIT)
+        }
+    }
+}
+
+pub fn width(s: str) -> i64 { std.text.str_width(s).to_i64() }
+
+/// Two sound marks take a cell in terminals, even though they belong to the letter before.
+priv fn marks(s: str) -> i64 {
+    let n: i64 = 0
+    for c in s.chars() {
+        if c == '\u{FF9E}' || c == '\u{FF9F}' { n += 1 }
+    }
+    n
+}
+
+/// Writes on one line and returns the column after it. Nothing goes past `right`.
+pub fn Buf.text(mut b: Buf, x: i64, y: i64, right: i64, s: str, style: Style) -> i64 {
+    let end = slayer.art.low_int(right, b.w)
+    if y >= b.h || x >= end { return x }
+    let (fg, bg) = (ink(b.depth, style.fg), ink(b.depth, style.bg))
+    let col = x
+    let at: u64 = 0
+    while at < s.len() {
+        let first = s.byte(at)
+        let (ch, w, next): (u32, i64, u64) = if first < 128 && (at + 1 >= s.len() || s.byte(at + 1) < 128) {
+            (first.to_u32(), if first >= 32 && first != 127 { 1 } else { 0 }, at + 1)
+        } else {
+            let c = std.text.cluster_at(s, at)
+            let piece = s[at..c.end].clone()
+            let one: u32 = 0
+            let n: u64 = 0
+            let control = false
+            for k in piece.chars() {
+                one = k + 0
+                n += 1
+                if one < 32 || (one >= 127 && one < 160) { control = true }
+            }
+            let w = if control { 0 } else { c.width.to_i64() + marks(piece) }
+            if n > 1 && w > 0 && col + w <= end {
+                one = LONG + b.long.len().to_u32()
+                b.long.push(piece)
+            }
+            (one, w, c.end)
+        }
+        at = next
+        if w == 0 { continue }
+        if col + w > end { break }
+        let i = b.index(col, y)
+        b.cells[i] = Cell { ch, fg, bg, mods: b.cells[i].mods | style.mods }
+        for k in 1..w { b.cells[i + k.to_u64()] = Cell {} }
+        col += w
+    }
+    col
+}
+
+priv fn Buf.cell_width(b: Buf, c: Cell) -> i64 {
+    if c.ch < LONG { return std.text.char_width(std.text.Char(c.ch)).to_i64() + (if c.ch == 0xFF9E || c.ch == 0xFF9F { 1i64 } else { 0 }) }
+    let s = b.symbol(c)
+    width(s) + marks(s)
+}
+
+priv fn Buf.same(b: Buf, c: Cell, other: Buf, d: Cell) -> bool {
+    if c.fg != d.fg || c.bg != d.bg || c.mods != d.mods { return false }
+    if c.ch < LONG || d.ch < LONG { c.ch == d.ch } else { b.symbol(c) == other.symbol(d) }
+}
+
+priv fn color(mut out: str, c: u32, base: u32) {
+    if c >= RGB {
+        out.push("${base + 8};2;${c >> 16 & 255};${c >> 8 & 255};${c & 255}")
+    } else if c >= TABLE {
+        out.push("${base + 8};5;${c & 255}")
+    } else {
+        out.push("${base + 9}")
+    }
+}
+
+/// What the terminal is drawing with while a frame goes out.
+@derive(Copy)
+priv struct Brush { x: i64 = -2, y: i64 = -2, fg: u32 = 0, bg: u32 = 0, mods: u8 = 0 }
+
+priv fn Buf.send(b: Buf, mut out: str, mut p: Brush, x: i64, y: i64) {
+    let c = b.at(x, y)
+    if p.x + 1 != x || p.y != y { out.push("\u{1b}[${y + 1};${x + 1}H") }
+    p.x = x
+    p.y = y
+    let gone = p.mods & (c.mods ^ 0xFF)
+    let came = c.mods & (p.mods ^ 0xFF)
+    if gone & REVERSED != 0 { out.push("\u{1b}[27m") }
+    if gone & BOLD != 0 { out.push("\u{1b}[22m") }
+    if came & REVERSED != 0 { out.push("\u{1b}[7m") }
+    if came & BOLD != 0 { out.push("\u{1b}[1m") }
+    p.mods = c.mods
+    if p.fg != c.fg || p.bg != c.bg {
+        out.push("\u{1b}[")
+        color(mut out, c.fg, 30)
+        out.push(";")
+        color(mut out, c.bg, 40)
+        out.push("m")
+        p.fg = c.fg
+        p.bg = c.bg
+    }
+    if c.ch < LONG { out.push_char(std.text.Char(c.ch)) } else { out.push(b.symbol(c)) }
+}
+
+/// What to print so that a terminal showing `was` shows `b`. Both have the same size.
+pub fn Buf.since(b: Buf, was: Buf) -> str {
+    let out = ""
+    let p = Brush {}
+    let i: i64 = 0
+    let n = b.w * b.h
+    while i < n {
+        let (x, y) = (i % b.w, i / b.w)
+        let now = b.at(x, y)
+        let before = was.at(x, y)
+        let w = b.cell_width(now)
+        if b.same(now, was, before) {
+            i += slayer.art.high_int(w, 1)
+            continue
+        }
+        b.send(mut out, mut p, x, y)
+        i += 1
+        if w > 1 && b.symbol(now).contains("\u{FE0F}") {
+            // Some terminals draw these narrow, so what's under the second half has to be right too.
+            let end = slayer.art.low_int(i - 1 + w, n)
+            while i < end {
+                let (cx, cy) = (i % b.w, i / b.w)
+                if b.symbol(b.at(cx, cy)) != was.symbol(was.at(cx, cy)) { b.send(mut out, mut p, cx, cy) }
+                i += slayer.art.high_int(b.cell_width(b.at(cx, cy)), 1)
+            }
+        } else if w > 1 {
+            i += w - 1
+        } else {
+            let old = was.cell_width(before)
+            if old > w && (before.bg != 0 || before.mods & REVERSED != 0) {
+                let end = slayer.art.low_int(i - 1 + old, n)
+                while i < end {
+                    let (cx, cy) = (i % b.w, i / b.w)
+                    b.send(mut out, mut p, cx, cy)
+                    i += slayer.art.high_int(b.cell_width(b.at(cx, cy)), 1)
+                }
+            }
+        }
+    }
+    if b.colorless() { "$out\u{1b}[m\u{1b}[m\u{1b}[m\u{1b}[0m" } else { "$out\u{1b}[39m\u{1b}[49m\u{1b}[59m\u{1b}[0m" }
+}

@@ -1,0 +1,77 @@
+/// What can be typed on the command line.
+namespace slayer.cli
+
+priv fn common() -> Vec<slayer.args.Opt> { [slayer.args.Opt { long: "demo" }, slayer.args.Opt { long: "help", short: "h" }] }
+
+priv fn with(move own: Vec<slayer.args.Opt>) -> Vec<slayer.args.Opt> {
+    own.append_move(common())
+    own
+}
+
+/// Marks options as belonging together.
+priv fn group(name: str, move opts: Vec<slayer.args.Opt>) -> Vec<slayer.args.Opt> {
+    for i in 0..opts.len() { opts[i].group = name.clone() }
+    opts
+}
+
+priv fn app() -> slayer.args.Opt { slayer.args.Opt { long: "app", short: "a", value: "APP", many: true } }
+
+priv fn least() -> slayer.args.Opt { slayer.args.Opt { long: "least", value: "LEAST", choices: "sure likely maybe" } }
+
+priv fn wiping(move own: Vec<slayer.args.Opt>) -> Vec<slayer.args.Opt> {
+    let all = own
+    all.append_move(group("wipe", [
+        slayer.args.Opt { long: "yes", short: "y" },
+        slayer.args.Opt { long: "dry-run", short: "n" },
+        slayer.args.Opt { long: "cursed" },
+        slayer.args.Opt { long: "live" },
+        slayer.args.Opt { long: "backup", value: "FOLDER" },
+    ]))
+    with(all)
+}
+
+pub fn commands() -> Vec<slayer.args.Command> {
+    [
+        slayer.args.Command {
+            name: "",
+            help: slayer.help.TOP,
+            opts: with([slayer.args.Opt { long: "version", short: "V" }]),
+            subs: ["scan", "slay", "hunt", "apps", "rules", "config", "completions"],
+        },
+        slayer.args.Command {
+            name: "scan",
+            help: slayer.help.SCAN,
+            opts: with(group("own", [
+                app(), least(), slayer.args.Opt { long: "places", short: "p" }, slayer.args.Opt { long: "json" }, slayer.args.Opt { long: "check" },
+            ])),
+        },
+        slayer.args.Command { name: "slay", help: slayer.help.SLAY, opts: wiping([app(), least()]) },
+        slayer.args.Command {
+            name: "hunt",
+            help: slayer.help.HUNT,
+            opts: wiping([app(), slayer.args.Opt { long: "env", value: "FILE" }, slayer.args.Opt { long: "stdin" }]),
+        },
+        slayer.args.Command { name: "apps", help: slayer.help.APPS, opts: common(), subs: ["on", "off"] },
+        slayer.args.Command { name: "apps on", help: slayer.help.APPS_ON, opts: common(), loose: "[APPS]..." },
+        slayer.args.Command { name: "apps off", help: slayer.help.APPS_OFF, opts: common(), loose: "[APPS]..." },
+        slayer.args.Command { name: "rules", help: slayer.help.RULES, opts: common() },
+        slayer.args.Command { name: "config", help: slayer.help.CONFIG, opts: common() },
+        slayer.args.Command {
+            name: "completions",
+            help: slayer.help.COMPLETIONS,
+            opts: common(),
+            loose: "<SHELL>",
+            choices: "bash elvish fish powershell zsh",
+        },
+    ]
+}
+
+pub fn completions(shell: str) -> str {
+    match shell {
+        "bash" => slayer.completions.BASH,
+        "elvish" => slayer.completions.ELVISH,
+        "fish" => slayer.completions.FISH,
+        "powershell" => slayer.completions.POWERSHELL,
+        _ => slayer.completions.ZSH,
+    }
+}

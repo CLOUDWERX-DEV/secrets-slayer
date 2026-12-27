@@ -1,0 +1,99 @@
+/// The tab completions for fish.
+namespace slayer.completions
+
+pub const FISH: str = r#"# Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
+function __fish_slayer_global_optspecs
+    string join \n demo h/help V/version
+end
+
+function __fish_slayer_needs_command
+    # Figure out if the current invocation already has a command.
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    argparse -s (__fish_slayer_global_optspecs) -- $cmd 2>/dev/null
+    or return
+    if set -q argv[1]
+        # Also print the command, so this can be used to figure out what it is.
+        echo $argv[1]
+        return 1
+    end
+    return 0
+end
+
+function __fish_slayer_using_subcommand
+    set -l cmd (__fish_slayer_needs_command)
+    test -z "$cmd"
+    and return 1
+    contains -- $cmd[1] $argv
+end
+
+complete -c slayer -n "__fish_slayer_needs_command" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_needs_command" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_needs_command" -s V -l version -d 'Print version'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "scan" -d 'List the secrets in your logs. Values are never printed'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "slay" -d 'Replace the secrets in your logs with X\'s'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "hunt" -d 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "apps" -d 'Show the apps, or switch some on or off'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "rules" -d 'List what it looks for'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "config" -d 'Where the settings file is'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "completions" -d 'Print tab completions for your shell'
+complete -c slayer -n "__fish_slayer_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -s a -l app -d 'Only these apps, like `--app claude --app codex`. Counts even for apps that are switched off' -r
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -l least -d 'How sure it has to be' -r -f -a "sure\t''
+likely\t''
+maybe\t''"
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -s p -l places -d 'List every place, not just the count'
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -l json -d 'Print JSON. It has no values in it either'
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -l check -d 'Exit with 1 when something is found, for scripts'
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand scan" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -s a -l app -r
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -l least -r -f -a "sure\t''
+likely\t''
+maybe\t''"
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -l backup -d 'Copy every log to this folder first. Those copies still have the secrets in them!' -r -F
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -s y -l yes -d 'Don\'t ask first'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -s n -l dry-run -d 'Show what would happen and change nothing'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -l cursed -d 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -l live -d 'Also change logs that are in use'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand slay" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -s a -l app -r
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l env -d 'Hunt every value in a .env file instead' -r -F
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l backup -d 'Copy every log to this folder first. Those copies still have the secrets in them!' -r -F
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l stdin -d 'Read the secret from stdin, one per line'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -s y -l yes -d 'Don\'t ask first'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -s n -l dry-run -d 'Show what would happen and change nothing'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l cursed -d 'Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l live -d 'Also change logs that are in use'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand hunt" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and not __fish_seen_subcommand_from on off help" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and not __fish_seen_subcommand_from on off help" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and not __fish_seen_subcommand_from on off help" -f -a "on"
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and not __fish_seen_subcommand_from on off help" -f -a "off"
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and not __fish_seen_subcommand_from on off help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from on" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from on" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from off" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from off" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from help" -f -a "on"
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from help" -f -a "off"
+complete -c slayer -n "__fish_slayer_using_subcommand apps; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c slayer -n "__fish_slayer_using_subcommand rules" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand rules" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand config" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand config" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand completions" -l demo -d 'Use a pretend home full of made-up secrets, so you can try everything'
+complete -c slayer -n "__fish_slayer_using_subcommand completions" -s h -l help -d 'Print help'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "scan" -d 'List the secrets in your logs. Values are never printed'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "slay" -d 'Replace the secrets in your logs with X\'s'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "hunt" -d 'Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "apps" -d 'Show the apps, or switch some on or off'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "rules" -d 'List what it looks for'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "config" -d 'Where the settings file is'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "completions" -d 'Print tab completions for your shell'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and not __fish_seen_subcommand_from scan slay hunt apps rules config completions help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c slayer -n "__fish_slayer_using_subcommand help; and __fish_seen_subcommand_from apps" -f -a "on"
+complete -c slayer -n "__fish_slayer_using_subcommand help; and __fish_seen_subcommand_from apps" -f -a "off"
+"#

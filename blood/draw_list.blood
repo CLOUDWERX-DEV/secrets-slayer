@@ -1,0 +1,129 @@
+/// The kill list.
+namespace slayer.draw.list
+
+pub fn draw(mut p: slayer.draw.Pen, outer: slayer.screen.Rect, mut s: slayer.state.State) needs { slayer.art.Maths } {
+    p.fill(outer, slayer.art.CRYPT)
+    p.pane(outer, .Kills)
+    let list = s.list()
+    let marked: u64 = 0
+    for i in list {
+        if s.marked.contains(i) { marked += 1 }
+    }
+    let note = if list.is_empty() { "" } else { "$marked of ${list.len()} marked" }
+    p.title(outer, if s.hunting { "THE HUNTED" } else { "KILL LIST" }, note, s.pane == slayer.state.Pane.Kills)
+    let r = slayer.screen.rect(outer.x, outer.y + 1, outer.w, outer.h - 1)
+    if list.is_empty() {
+        empty(mut p, r, s)
+        return
+    }
+    let len = list.len().to_i64()
+    s.kill = slayer.ascii.min(s.kill, list.len() - 1)
+    let top = slayer.draw.window(s.kill.to_i64(), len, r.h)
+    let w = if len > r.h { r.w - 1 } else { r.w }
+    for y in top..slayer.art.low_int(len, top + r.h) { line(mut p, r.line(y - top).wide(w), mut s, y.to_u64(), list[y.to_u64()]) }
+    p.scrollbar(r, top, len)
+}
+
+/// Which apps a finding is in, in the order of the alphabet.
+priv fn who(s: slayer.state.State, f: slayer.Finding, places: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for x in places {
+        let id = s.apps[s.report.sources[f.places[x].source].app].id.clone()
+        let there = false
+        for o in out {
+            if o == id { there = true }
+        }
+        if !there { out.push(id) }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    std.text.join(out, " ")
+}
+
+/// Turns letters into X's, up to where the cut is.
+priv fn bleed(t: str, from: u64, cut: u64) -> str {
+    let out = ""
+    let n = from
+    for c in t.chars() {
+        if n < cut && c != ' ' { out.push("X") } else { out.push_char(c) }
+        n += 1
+    }
+    out
+}
+
+priv fn line(mut p: slayer.draw.Pen, r: slayer.screen.Rect, mut s: slayer.state.State, row: u64, i: u64) needs { slayer.art.Maths } {
+    let f = s.report.findings[i].clone()
+    let here = s.kill == row
+    let marked = s.marked.contains(i)
+    let bg = if here && s.pane == slayer.state.Pane.Kills { slayer.art.SCAB } else if here || p.hot(r) { slayer.art.SLAB } else { slayer.art.CRYPT }
+    p.fill(r, bg)
+    p.hit(r, .PickKill(row))
+    p.put(r.x, r.y, r.right(), if here { "▌" } else { " " }, slayer.screen.on(slayer.art.FRESH, bg))
+    let mark = slayer.screen.on(if marked { slayer.art.FRESH } else { slayer.art.DUST }, bg).bold()
+    p.put(r.x + 1, r.y, r.right(), if marked { "†" } else { "·" }, mark)
+    let sure = slayer.draw.panels.sure(f.confidence)
+    p.put(r.x + 3, r.y, r.right(), sure.0, slayer.screen.on(sure.1, bg))
+    let places = s.places(i)
+    let wide = r.w >= 74
+    let ends = if wide { r.right() - 24 } else { r.right() - 1 }
+    let ink = if marked { slayer.art.BONE } else { slayer.art.ASH }
+    p.right(r.wide(ends - r.x), r.y, slayer.term.plural(places.len(), "copy", "copies"), slayer.screen.on(ink, bg))
+    let room = ends - r.x - 20
+    let name_w = if room > 44 { 28 } else { slayer.art.high_int(room * 3 / 5, 12) }
+    let name = slayer.draw.fit(f.name, name_w - 1, false)
+    let value = slayer.draw.fit(f.preview(), slayer.art.high_int(room - name_w, 0), false)
+    for d in s.dying {
+        if d.0 != i { continue }
+        let t = s.since(d.1)
+        let cut = (t * 60.0).to_u64()
+        let red = slayer.screen.on(
+            slayer.art.mix(slayer.art.BONE, slayer.art.FRESH, t * 3.0),
+            slayer.art.mix(slayer.art.BLOOD, bg, t * 1.5),
+        ).bold()
+        p.put(r.x + 7, r.y, r.right(), bleed(slayer.term.left(name, name_w.to_u64()), 0, cut), red)
+        p.put(r.x + 7 + name_w, r.y, r.right(), bleed(value, name_w.to_u64(), cut), red)
+        if s.cfg.set.motion && s.burst.insert(i) { s.gore.splatter(r.x + 10 + name_w, r.y, 1.0) }
+        return
+    }
+    p.put(r.x + 7, r.y, ends, name, slayer.screen.on(ink, bg).bold_if(marked))
+    p.put(r.x + 7 + name_w, r.y, ends, value, slayer.screen.on(if marked { slayer.art.EMBER } else { slayer.art.DUST }, bg))
+    if wide {
+        p.put(r.right() - 22, r.y, r.right(), slayer.draw.fit(who(s, f, places), 21, false), slayer.screen.on(slayer.art.DUST, bg))
+    }
+}
+
+/// What to say when there's nothing in the list.
+priv fn words(s: slayer.state.State, scanning: bool) -> (str, Vec<str>) {
+    if scanning { return ("", ["Going through your logs..."]) }
+    let installed = false
+    let on = false
+    for a in s.apps {
+        if a.installed { installed = true }
+        if a.on { on = true }
+    }
+    if !installed { return ("", ["None of the apps it knows has logs here.", "You can add your own folders in the settings file."]) }
+    if !on { return ("", ["Every app is switched off.", "Press 1 to 9 to switch one on."]) }
+    if !s.filter.is_empty() { return ("", ["Nothing matches that. Esc clears it."]) }
+    if s.hunting { return ("CLEAN", ["No trace of it in any log.", "R goes back to the full list."]) }
+    ("CLEAN", ["No secrets in your logs. Nice.", "Press c to see the ones it isn't sure about,", "or h to hunt for one you know."])
+}
+
+priv fn empty(mut p: slayer.draw.Pen, r: slayer.screen.Rect, s: slayer.state.State) needs { slayer.art.Maths } {
+    let scanning = s.job is .Some(.Scan { .. })
+    let (big, lines) = words(s, scanning)
+    let n = lines.len().to_i64()
+    let roomy = r.h >= 7 + n + 5
+    let y = r.y + 1 + (if roomy { (r.h - 7 - n - 5) / 2 } else { 0 })
+    if roomy {
+        let spot = slayer.screen.rect(r.x, y, r.w, 11)
+        let c = slayer.art.Canvas.over(spot)
+        slayer.art.sprite(mut c, slayer.sprites.MARK, (r.w - 13) / 2, 0, if scanning { slayer.draw.pulse(s) } else { 0.0 })
+        slayer.art.small(mut c, big, (r.w - slayer.art.small_width(big)) / 2, 14, slayer.art.FRESH, slayer.art.GORE)
+        c.draw(mut p.buf, spot)
+        y += if big.is_empty() { 8 } else { 11 }
+    }
+    for l in lines {
+        let x = r.x + slayer.art.high_int(r.w - l.len().to_i64(), 0) / 2
+        p.put(x, y, r.right(), l, slayer.screen.on(slayer.art.ASH, slayer.art.CRYPT))
+        y += 1
+    }
+}

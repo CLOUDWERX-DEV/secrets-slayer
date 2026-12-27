@@ -1,0 +1,174 @@
+/// Pixel art for a terminal: every character cell is two pixels, one on top of the other.
+namespace slayer.art
+
+// Every colour there is. Nothing else in the program names one.
+pub const PIT: u32 = 0x0A0607
+pub const CRYPT: u32 = 0x130A0C
+pub const SLAB: u32 = 0x211014
+pub const SCAB: u32 = 0x3E0E14
+pub const CLOT: u32 = 0x5C0F18
+pub const GORE: u32 = 0x8B0F1B
+pub const BLOOD: u32 = 0xC41621
+pub const FRESH: u32 = 0xEF2B2D
+pub const EMBER: u32 = 0xF08A3E
+pub const BONE: u32 = 0xE8DCC8
+pub const ASH: u32 = 0xA8948E
+pub const DUST: u32 = 0x76605C
+
+/// Sine and cosine come from the C library, so waves look the same everywhere.
+pub shareable extern service Maths {
+    fn sin(x: f32) -> f32 = "sinf"
+    fn cos(x: f32) -> f32 = "cosf"
+}
+
+pub fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+pub fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+pub fn between(x: f32, a: f32, b: f32) -> f32 { low(high(x, a), b) }
+
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let k = between(t, 0.0, 1.0)
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let x = (a >> shift & 255).to_f32()
+        let y = (b >> shift & 255).to_f32()
+        out = out | (x + (y - x) * k).to_u32() << shift
+    }
+    out
+}
+
+pub fn low_int(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+pub fn high_int(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+/// A picture made of half blocks. Pixels nobody drew leave what was in the cell alone.
+pub struct Canvas { pub w: i64, pub h: i64, priv px: Vec<u32> }
+
+priv const NOTHING: u32 = 0xFFFFFFFF
+
+/// A canvas that covers a box of cells: as wide, and twice as high.
+pub fn Canvas.over(r: slayer.screen.Rect) -> Canvas {
+    Canvas { w: r.w, h: r.h * 2, px: Vec.filled((r.w * r.h * 2).to_u64(), NOTHING) }
+}
+
+pub fn Canvas.set(mut c: Canvas, x: i64, y: i64, color: u32) {
+    if x >= 0 && y >= 0 && x < c.w && y < c.h { c.px[(y * c.w + x).to_u64()] = color }
+}
+
+priv fn Canvas.at(c: Canvas, x: i64, y: i64) -> u32 {
+    if x >= 0 && y >= 0 && x < c.w && y < c.h { c.px[(y * c.w + x).to_u64()] } else { NOTHING }
+}
+
+pub fn Canvas.has(c: Canvas, x: i64, y: i64) -> bool { c.at(x, y) != NOTHING }
+
+/// Puts an edge around everything drawn so far, so it stands out from what's behind it.
+pub fn Canvas.halo(mut c: Canvas, color: u32) {
+    let was = Canvas { w: c.w, h: c.h, px: c.px.clone() }
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if was.has(x, y) { continue }
+            let near = was.has(x - 1, y) || was.has(x + 1, y) || was.has(x, y - 1) || was.has(x, y + 1) || was.has(x - 2, y) || was.has(x + 2, y)
+            if near { c.set(x, y, color) }
+        }
+    }
+}
+
+pub fn Canvas.draw(c: Canvas, mut b: slayer.screen.Buf, r: slayer.screen.Rect) {
+    for row in 0..low_int(r.h, c.h / 2) {
+        for col in 0..low_int(r.w, c.w) {
+            let top = c.at(col, row * 2)
+            let under = c.at(col, row * 2 + 1)
+            if top == NOTHING && under == NOTHING { continue }
+            let (x, y) = (r.x + col, r.y + row)
+            if top == under {
+                b.block(x, y, 0x2588, top)
+            } else if top == NOTHING {
+                b.block(x, y, 0x2584, under)
+            } else {
+                b.block(x, y, 0x2580, top)
+                if under != NOTHING { b.back(x, y, under) }
+            }
+        }
+    }
+}
+
+pub fn size(art: str) -> (i64, i64) {
+    let (w, h): (u64, u64) = (0, 0)
+    for l in art.split("\n") {
+        if l.is_empty() { continue }
+        w = slayer.ascii.max(w, l.len())
+        h += 1
+    }
+    (w.to_i64(), h.to_i64())
+}
+
+/// Draws a sprite. `glow` lights up the eyes, from 0 to 1.
+pub fn sprite(mut c: Canvas, art: str, x: i64, y: i64, glow: f32) {
+    let dy: i64 = 0
+    for line in art.split("\n") {
+        let dx: i64 = 0
+        for ch in std.bytes.of_str(line) {
+            let color: u32 = match std.text.Char(ch.to_u32()) {
+                'o' => 0x6F5F52,
+                'b' => 0xD9CCB4,
+                'w' => 0xFFF6E2,
+                's' => 0xA08D78,
+                'k' => 0x14070A,
+                'e' => mix(CLOT, FRESH, glow),
+                'g' => 0x7A5A1E,
+                'y' => 0xD9A441,
+                'h' => 0x3A1016,
+                'H' => 0x5C1A22,
+                't' => 0xA9B4BD,
+                'T' => 0xE4EBEF,
+                'd' => 0x66727C,
+                'r' => GORE,
+                'R' => FRESH,
+                _ => NOTHING,
+            }
+            if color != NOTHING { c.set(x + dx, y + dy, color) }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+pub fn big_width(word: str) -> i64 { word.len().to_i64() * 13 - 1 }
+
+pub fn small_width(word: str) -> i64 { word.len().to_i64() * 6 - 1 }
+
+/// Draws a word in the big font, which only knows the name. `color` gets the pixel's place in the word, so letters can be
+/// shaded.
+pub fn big(mut c: Canvas, word: str, x: i64, y: i64, color: (i64, i64) -> u32 from { color }) {
+    let lines = slayer.sprites.BIG.split("\n")
+    for i in 0..word.len() {
+        for n in 0..lines.len() {
+            if lines[n].len() != 1 || lines[n].byte(0) != word.byte(i) { continue }
+            for dy in 0..14u64 {
+                let line = lines[n + 1 + dy]
+                for dx in 0..line.len() {
+                    if line.byte(dx) != '#' { continue }
+                    let (px, py) = ((i * 13 + dx).to_i64(), dy.to_i64())
+                    c.set(x + px, y + py, color(px, py))
+                }
+            }
+            break
+        }
+    }
+}
+
+/// Draws a word in the small font, going from one colour on top to another.
+pub fn small(mut c: Canvas, word: str, x: i64, y: i64, from: u32, to: u32) {
+    let lines = slayer.sprites.SMALL.split("\n")
+    for i in 0..word.len() {
+        for l in lines {
+            if l.is_empty() || l.byte(0) != word.byte(i) { continue }
+            for n in 0..l.len() - 1 {
+                if l.byte(n + 1) != '#' { continue }
+                c.set(x + (i * 6 + n % 5).to_i64(), y + (n / 5).to_i64(), mix(from, to, (n / 5).to_f32() / 5.0))
+            }
+            break
+        }
+    }
+}

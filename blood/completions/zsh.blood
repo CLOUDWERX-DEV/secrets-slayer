@@ -1,0 +1,402 @@
+/// The tab completions for zsh.
+namespace slayer.completions
+
+pub const ZSH: str = r#"#compdef slayer
+
+autoload -U is-at-least
+
+_slayer() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_slayer_commands" \
+"*::: :->slayer" \
+&& ret=0
+    case $state in
+    (slayer)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:slayer-command-$line[1]:"
+        case $line[1] in
+            (scan)
+_arguments "${_arguments_options[@]}" : \
+'*-a+[Only these apps, like \`--app claude --app codex\`. Counts even for apps that are switched off]:APP:_default' \
+'*--app=[Only these apps, like \`--app claude --app codex\`. Counts even for apps that are switched off]:APP:_default' \
+'--least=[How sure it has to be]:LEAST:(sure likely maybe)' \
+'-p[List every place, not just the count]' \
+'--places[List every place, not just the count]' \
+'--json[Print JSON. It has no values in it either]' \
+'--check[Exit with 1 when something is found, for scripts]' \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(slay)
+_arguments "${_arguments_options[@]}" : \
+'*-a+[]:APP:_default' \
+'*--app=[]:APP:_default' \
+'--least=[]:LEAST:(sure likely maybe)' \
+'--backup=[Copy every log to this folder first. Those copies still have the secrets in them!]:FOLDER:_files' \
+'-y[Don'\''t ask first]' \
+'--yes[Don'\''t ask first]' \
+'-n[Show what would happen and change nothing]' \
+'--dry-run[Show what would happen and change nothing]' \
+'--cursed[Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files]' \
+'--live[Also change logs that are in use]' \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(hunt)
+_arguments "${_arguments_options[@]}" : \
+'*-a+[]:APP:_default' \
+'*--app=[]:APP:_default' \
+'--env=[Hunt every value in a .env file instead]:FILE:_files' \
+'--backup=[Copy every log to this folder first. Those copies still have the secrets in them!]:FOLDER:_files' \
+'--stdin[Read the secret from stdin, one per line]' \
+'-y[Don'\''t ask first]' \
+'--yes[Don'\''t ask first]' \
+'-n[Show what would happen and change nothing]' \
+'--dry-run[Show what would happen and change nothing]' \
+'--cursed[Also mask copies that could stop an app from continuing a chat, or that sit in saved copies of your files]' \
+'--live[Also change logs that are in use]' \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(apps)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_slayer__subcmd__apps_commands" \
+"*::: :->apps" \
+&& ret=0
+
+    case $state in
+    (apps)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:slayer-apps-command-$line[1]:"
+        case $line[1] in
+            (on)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::apps:_default' \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::apps:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_slayer__subcmd__apps__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:slayer-apps-help-command-$line[1]:"
+        case $line[1] in
+            (on)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(rules)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+'--demo[Use a pretend home full of made-up secrets, so you can try everything]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash elvish fish powershell zsh)' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_slayer__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:slayer-help-command-$line[1]:"
+        case $line[1] in
+            (scan)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(slay)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(hunt)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(apps)
+_arguments "${_arguments_options[@]}" : \
+":: :_slayer__subcmd__help__subcmd__apps_commands" \
+"*::: :->apps" \
+&& ret=0
+
+    case $state in
+    (apps)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:slayer-help-apps-command-$line[1]:"
+        case $line[1] in
+            (on)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(rules)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_slayer_commands] )) ||
+_slayer_commands() {
+    local commands; commands=(
+'scan:List the secrets in your logs. Values are never printed' \
+'slay:Replace the secrets in your logs with X'\''s' \
+'hunt:Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy' \
+'apps:Show the apps, or switch some on or off' \
+'rules:List what it looks for' \
+'config:Where the settings file is' \
+'completions:Print tab completions for your shell' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'slayer commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps_commands] )) ||
+_slayer__subcmd__apps_commands() {
+    local commands; commands=(
+'on:' \
+'off:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'slayer apps commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__help_commands] )) ||
+_slayer__subcmd__apps__subcmd__help_commands() {
+    local commands; commands=(
+'on:' \
+'off:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'slayer apps help commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__help__subcmd__help_commands] )) ||
+_slayer__subcmd__apps__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer apps help help commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__help__subcmd__off_commands] )) ||
+_slayer__subcmd__apps__subcmd__help__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer apps help off commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__help__subcmd__on_commands] )) ||
+_slayer__subcmd__apps__subcmd__help__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer apps help on commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__off_commands] )) ||
+_slayer__subcmd__apps__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer apps off commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__apps__subcmd__on_commands] )) ||
+_slayer__subcmd__apps__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer apps on commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__completions_commands] )) ||
+_slayer__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer completions commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__config_commands] )) ||
+_slayer__subcmd__config_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer config commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help_commands] )) ||
+_slayer__subcmd__help_commands() {
+    local commands; commands=(
+'scan:List the secrets in your logs. Values are never printed' \
+'slay:Replace the secrets in your logs with X'\''s' \
+'hunt:Find one secret you know, asked for at a hidden prompt or read from stdin, and slay every copy' \
+'apps:Show the apps, or switch some on or off' \
+'rules:List what it looks for' \
+'config:Where the settings file is' \
+'completions:Print tab completions for your shell' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'slayer help commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__apps_commands] )) ||
+_slayer__subcmd__help__subcmd__apps_commands() {
+    local commands; commands=(
+'on:' \
+'off:' \
+    )
+    _describe -t commands 'slayer help apps commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__apps__subcmd__off_commands] )) ||
+_slayer__subcmd__help__subcmd__apps__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help apps off commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__apps__subcmd__on_commands] )) ||
+_slayer__subcmd__help__subcmd__apps__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help apps on commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__completions_commands] )) ||
+_slayer__subcmd__help__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help completions commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__config_commands] )) ||
+_slayer__subcmd__help__subcmd__config_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help config commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__help_commands] )) ||
+_slayer__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help help commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__hunt_commands] )) ||
+_slayer__subcmd__help__subcmd__hunt_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help hunt commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__rules_commands] )) ||
+_slayer__subcmd__help__subcmd__rules_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help rules commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__scan_commands] )) ||
+_slayer__subcmd__help__subcmd__scan_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help scan commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__help__subcmd__slay_commands] )) ||
+_slayer__subcmd__help__subcmd__slay_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer help slay commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__hunt_commands] )) ||
+_slayer__subcmd__hunt_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer hunt commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__rules_commands] )) ||
+_slayer__subcmd__rules_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer rules commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__scan_commands] )) ||
+_slayer__subcmd__scan_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer scan commands' commands "$@"
+}
+(( $+functions[_slayer__subcmd__slay_commands] )) ||
+_slayer__subcmd__slay_commands() {
+    local commands; commands=()
+    _describe -t commands 'slayer slay commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_slayer" ]; then
+    _slayer "$@"
+else
+    compdef _slayer slayer
+fi
+"#

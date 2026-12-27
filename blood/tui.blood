@@ -1,0 +1,224 @@
+/// The full-screen version.
+namespace slayer.tui
+
+/// Does what the screen asked for, and tells it what came of it.
+pub fn perform(o: slayer.state.Order, rules: slayer.rules.Rules, p: slayer.Progress, tell: (move slayer.state.News) -> () from { tell }) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} {
+    match o {
+        .Scan { sources, prey, number } => {
+            let known: Vec<slayer.Secret> = []
+            if prey is .Some(x) { known.push(x.clone()) }
+            let hunt = prey.is_some()
+            let with_rules = if hunt { Option<slayer.rules.Rules>.None } else { Option.Some(rules.clone()) }
+            let report = slayer.scan.scan(sources.clone(), with_rules, known, p)
+            tell(.Found { report, hunt, number })
+        }
+        .Slay { report, chosen, opts, slow } => {
+            let last = try {
+                let out = slayer.wipe.wipe(report, chosen, opts, { f => tell(.Struck(f)) })?
+                slayer.state.News.Over(out)
+            } catch { slayer.Fault { text } => slayer.state.News.Failed(text.clone()) }
+            // Time to see them die.
+            if slow { std.sys.Clock.sleep(std.time.millis(900)) }
+            tell(last)
+        }
+    }
+}
+
+/// Waits for work until there won't be any more. `wanted` is the number of the newest scan: older ones are skipped.
+priv fn work(
+    orders: std.sync.Channel<slayer.state.Order>,
+    news: std.sync.Channel<slayer.state.News>,
+    rules: slayer.rules.Rules,
+    p: slayer.Progress,
+    wanted: std.sync.Atomic<u64>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode } {
+    while true {
+        let o = try { orders.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        p.total.store(0, .Relaxed)
+        p.done.store(0, .Relaxed)
+        p.found.store(0, .Relaxed)
+        p.cancel.store(false, .SeqCst)
+        if o is .Scan { number, .. } && number != wanted.load(.SeqCst) { continue }
+        perform(o, rules, p, { move n => { let _ = news.try_send(move n) } })
+    }
+}
+
+priv const ENTER: str = "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1003h\u{1b}[?1015h\u{1b}[?1006h\u{1b}[?2004h\u{1b}[?1004h"
+priv const LEAVE: str = "\u{1b}[?1006l\u{1b}[?1015l\u{1b}[?1003l\u{1b}[?1002l\u{1b}[?1000l\u{1b}[?2004l\u{1b}[?1004l\u{1b}[?1049l\u{1b}[?25h"
+
+priv fn enter() -> std.sys.TtyMode needs { std.sys.Tty, std.sys.Stdio, std.os.ExitCleanup } fails { slayer.Fault } {
+    // If the program ever crashes, the terminal still comes back the way it was.
+    let _ = std.os.ExitCleanup.register(1, std.bytes.of_str(LEAVE), 0, 0) ?? 0
+    let keyboard = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move keyboard) }
+    let was = try { std.sys.Tty.raw_mode(keyboard)? } catch { e => fail slayer.io_fault(e) }
+    slayer.term.put(ENTER)
+    was
+}
+
+priv fn leave(was: std.sys.TtyMode) needs { std.sys.Tty, std.sys.Stdio, std.os.ExitCleanup } {
+    let keyboard = std.os.from_raw(0)
+    std.sys.Tty.restore(keyboard, was) ?? ()
+    let _ = std.os.into_raw(move keyboard)
+    slayer.term.put(LEAVE)
+    let _ = std.os.ExitCleanup.clear()
+}
+
+pub fn run(move cfg: slayer.config.Config) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Poll, std.tasks.Tasks, std.os.ExitCleanup,
+    slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths
+} fails { slayer.Fault } {
+    let rules = cfg.rules()?
+    let p = slayer.Progress.new()
+    let wanted = std.sync.Atomic.new(0u64)
+    let orders: std.sync.Channel<slayer.state.Order> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<slayer.state.News> = std.sync.Channel.unbounded()
+    let s = slayer.state.State.new(move cfg, std.sys.Clock.now(), std.sys.Clock.wall().ns.to_u64())
+    let trouble: Option<slayer.Fault> = .None
+    scope {
+        let job = fork { work(orders, news, rules, p, wanted) }
+        try {
+            let was = enter()?
+            defer leave(was)
+            turn(mut s, orders, news, p, wanted, was)?
+        } catch { slayer.Fault { text } => { trouble = .Some(slayer.Fault { text: text.clone() }) } }
+        p.cancel.store(true, .SeqCst)
+        orders.close()
+        std.tasks.Task.join_ok(move job)
+    }
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move news)
+    if trouble is .Some(f) { fail f.clone() }
+}
+
+/// How long to wait for a key before drawing again, in milliseconds.
+priv fn pace(s: slayer.state.State, awake: bool) -> u64 {
+    let moves = s.cfg.set.motion && awake
+    if moves && (s.splash.is_some() || s.gore.busy() || !s.dying.is_empty()) { return 33 }
+    if s.job.is_some() || s.splash.is_some() { return 80 }
+    if moves && s.cfg.set.gore > 0 { 90 } else { 1000 }
+}
+
+priv fn size() -> (i64, i64) needs { std.sys.Tty } {
+    let screen = std.os.from_raw(1)
+    defer { let _ = std.os.into_raw(move screen) }
+    let z = std.sys.Tty.winsize(screen) ?? return (80, 24)
+    if z.cols == 0 || z.rows == 0 { (80, 24) } else { (z.cols.to_i64(), z.rows.to_i64()) }
+}
+
+/// Hands new work to the background, and stops the scan that it replaces.
+priv fn hand_over(
+    mut s: slayer.state.State,
+    orders: std.sync.Channel<slayer.state.Order>,
+    p: slayer.Progress,
+    wanted: std.sync.Atomic<u64>,
+) {
+    if s.orders.is_empty() { return }
+    let all = std.mem.take(mut s.orders)
+    wanted.store(s.scans, .SeqCst)
+    for o in move all {
+        if o is .Scan { .. } { p.cancel.store(true, .SeqCst) }
+        let _ = orders.try_send(move o)
+    }
+}
+
+priv fn turn(
+    mut s: slayer.state.State,
+    orders: std.sync.Channel<slayer.state.Order>,
+    news: std.sync.Channel<slayer.state.News>,
+    p: slayer.Progress,
+    wanted: std.sync.Atomic<u64>,
+    was: std.sys.TtyMode,
+) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Poll, std.os.ExitCleanup, slayer.sql.Lib,
+    slayer.zstd.Zstd, slayer.art.Maths
+} fails { slayer.Fault } {
+    let depth = slayer.screen.depth()
+    let pen = slayer.draw.Pen { buf: slayer.screen.Buf.new(1, 1, depth), hits: slayer.draw.Hits.new() }
+    let shown = slayer.screen.Buf.new(0, 0, depth)
+    let keys = slayer.keys.Decoder.new()
+    let awake = true
+    let last = std.sys.Clock.now()
+    while !s.quit {
+        s.now = std.sys.Clock.now()
+        while news.try_recv() is .Ok(n) { s.hear(move n) }
+        hand_over(mut s, orders, p, wanted)
+        s.share = p.share()
+        s.seen = p.found.load(.Relaxed)
+        tidy(mut s)
+        let dt = slayer.art.low(s.since(last), 0.1)
+        last = s.now
+        let (w, h) = size()
+        let out = ""
+        if w != shown.w || h != shown.h {
+            out.push("\u{1b}[2J")
+            shown = slayer.screen.Buf.new(w, h, depth)
+        }
+        if s.cfg.set.motion { s.gore.step(dt, h.to_f32() * 2.0) }
+        pen.buf = slayer.screen.Buf.new(w, h, depth)
+        slayer.draw.draw(mut pen, mut s)
+        out.push(pen.buf.since(shown))
+        out.push("\u{1b}[?25l")
+        try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { e => fail slayer.io_fault(e) }
+        shown = pen.buf.clone()
+        if !wait(pace(s, awake), w, h)? { continue }
+        while true {
+            let bytes = std.bytes.Bytes.new()
+            let n = try { std.sys.Stdio.read_in_max(mut bytes, 1024)? } catch { e => fail slayer.io_fault(e) }
+            if n == 0 { fail slayer.Fault { text: "the terminal went away" } }
+            s.now = std.sys.Clock.now()
+            for e in keys.feed(bytes.view_of(), n == 1024) {
+                if e is .Focus(on) {
+                    awake = on
+                    continue
+                }
+                if handle(mut s, mut pen.hits, e) is .Some(editor) {
+                    if launch(mut s, editor, was)? { shown = slayer.screen.Buf.new(0, 0, depth) }
+                }
+                if s.quit { break }
+            }
+            if s.quit || !ready(0)? { break }
+        }
+    }
+}
+
+/// Whether there's something to read within so many milliseconds.
+priv fn ready(ms: u64) -> bool needs { std.sys.Poll } fails { slayer.Fault } {
+    try {
+        let poller = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut poller, mut events, .Some(ms * 1000000))? > 0
+    } catch { e => fail slayer.io_fault(e) }
+}
+
+/// Waits for a key, but not longer than `ms`, and not when the window gets another size.
+priv fn wait(ms: u64, w: i64, h: i64) -> bool needs { std.sys.Poll, std.sys.Tty } fails { slayer.Fault } {
+    let left = ms
+    while left > 0 {
+        let part = slayer.ascii.min(left, 100)
+        if ready(part)? { return true }
+        left -= part
+        let now = size()
+        if now.0 != w || now.1 != h { return false }
+    }
+    false
+}
+
+/// Starts an editor. True when it had the screen, so everything has to be drawn again.
+priv fn launch(mut s: slayer.state.State, e: slayer.open.Editor, was: std.sys.TtyMode) -> bool needs {
+    std.sys.Tty, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.ExitCleanup
+} fails { slayer.Fault } {
+    if !e.in_terminal {
+        try { slayer.open.detached(e.program, e.args)? } catch { slayer.Fault { text } => s.say(text) }
+        return false
+    }
+    leave(was)
+    let why = slayer.open.attached(e)
+    let _ = enter()?
+    if why is .Some(text) { s.say("Couldn't start ${e.program}: $text") }
+    true
+}

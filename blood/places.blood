@@ -1,0 +1,127 @@
+/// The folders and files each app keeps its chats in.
+namespace slayer.apps
+
+/// Why a hit is left alone unless the person asks for it.
+@derive(Copy, Eq)
+pub enum Curse {
+    Signed
+    Snapshot
+    Shell
+    Keyed
+}
+
+pub fn Curse.why(c: Curse) -> str {
+    match c {
+        .Signed => "signed reasoning: the chat still opens, but the app may refuse to continue it",
+        .Snapshot => "a saved copy of one of your files: rewinding the chat would put X's in that file",
+        .Shell => "a running chat may load its environment from here",
+        .Keyed => "the database finds its rows by it, so it can't be changed",
+    }
+}
+
+priv struct Spot {
+    /// Below the app's folder: a file, or a folder that's walked.
+    path: str
+    what: str
+    /// File name endings that count, with spaces between. Empty takes every file.
+    ends: str = ""
+    cursed: Option<Curse> = .None
+}
+
+priv struct Known {
+    id: str
+    name: str
+    /// An environment variable that moves the app's folder.
+    env: str
+    spots: Vec<Spot>
+}
+
+priv fn known() -> Vec<Known> {
+    [
+        Known {
+            id: "claude",
+            name: "Claude Code",
+            env: "CLAUDE_CONFIG_DIR",
+            spots: [
+                Spot { path: "projects", what: "chats", ends: ".jsonl .txt .json .md .log" },
+                Spot { path: "history.jsonl", what: "prompt history" },
+                Spot { path: "paste-cache", what: "pasted text" },
+                Spot { path: "tasks", what: "tasks", ends: ".json" },
+                Spot { path: "jobs", what: "tasks", ends: ".json .jsonl" },
+                Spot { path: "plans", what: "plans" },
+                Spot { path: "debug", what: "logs" },
+                Spot { path: "telemetry", what: "telemetry", ends: ".json .jsonl" },
+                Spot { path: "feedback", what: "feedback" },
+                Spot { path: "shell-snapshots", what: "shell snapshots", cursed: .Some(.Shell) },
+                Spot { path: "session-env", what: "shell snapshots", cursed: .Some(.Shell) },
+                Spot { path: "file-history", what: "file snapshots", cursed: .Some(.Snapshot) },
+            ],
+        },
+        Known {
+            id: "codex",
+            name: "Codex",
+            env: "CODEX_HOME",
+            spots: [
+                Spot { path: "sessions", what: "chats", ends: ".jsonl .jsonl.zst" },
+                Spot { path: "archived_sessions", what: "archived chats", ends: ".jsonl .jsonl.zst" },
+                Spot { path: "history.jsonl", what: "prompt history" },
+                Spot { path: "session_index.jsonl", what: "chat titles" },
+                Spot { path: "", what: "database", ends: ".sqlite" },
+                Spot { path: "shell_snapshots", what: "shell snapshots", cursed: .Some(.Shell) },
+            ],
+        },
+        Known {
+            id: "agy",
+            name: "Antigravity",
+            env: "",
+            spots: [
+                Spot { path: "conversations", what: "chats", ends: ".db" },
+                Spot { path: "brain", what: "transcripts", ends: ".jsonl .txt .md .json .log" },
+                Spot { path: "conversation_summaries.db", what: "chat list" },
+                Spot { path: "history.jsonl", what: "prompt history" },
+                Spot { path: "annotations", what: "chat notes", ends: ".pbtxt" },
+                Spot { path: "log", what: "logs", ends: ".log" },
+            ],
+        },
+        Known {
+            id: "opencode",
+            name: "opencode",
+            env: "",
+            spots: [
+                Spot { path: "", what: "chats", ends: ".db" },
+                Spot { path: "storage", what: "old chats", ends: ".json" },
+                Spot { path: "tool-output", what: "tool output" },
+                Spot { path: "shell", what: "tool output", ends: ".out" },
+                Spot { path: "pty", what: "terminals" },
+                Spot { path: "log", what: "logs", ends: ".log" },
+                Spot { path: "prompt-history.jsonl", what: "prompt history" },
+            ],
+        },
+        Known {
+            id: "hermes",
+            name: "Hermes",
+            env: "HERMES_HOME",
+            spots: [
+                Spot { path: "state.db", what: "chats" },
+                Spot { path: "sessions", what: "chats", ends: ".jsonl .json" },
+                Spot { path: "kanban.db", what: "boards" },
+                Spot { path: "projects.db", what: "projects" },
+                Spot { path: "spawn-ledger.json", what: "background tasks" },
+                Spot { path: "processes.json", what: "background tasks" },
+                Spot { path: "pending", what: "waiting messages" },
+                Spot { path: "pending_messages", what: "waiting messages" },
+                Spot { path: "terminal-sessions", what: "terminals" },
+                Spot { path: "cron", what: "scheduled tasks", ends: ".json .jsonl .md .log .txt" },
+                Spot { path: ".hermes_history", what: "prompt history" },
+                Spot { path: "memories", what: "memories", ends: ".md" },
+                Spot { path: "logs", what: "logs" },
+            ],
+        },
+        Known {
+            id: "pi",
+            name: "Pi",
+            env: "PI_CODING_AGENT_DIR",
+            spots: [Spot { path: "sessions", what: "chats", ends: ".jsonl" }],
+        },
+    ]
+}

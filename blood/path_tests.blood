@@ -1,0 +1,9 @@
+namespace slayer.path
+
+test "paths come apart like in Rust" {
+    assert join("/a", "b") == "/a/b" && join("/a/", "b") == "/a/b" && join("/a", "") == "/a/" && join("/a", "/b") == "/b"
+    assert name("/a/b.txt") == "b.txt" && name("/a/b/") == "b" && name("/") == ""
+    assert parent("/a/b") == "/a" && parent("/a") == "/" && parent("a") == ""
+    assert extension("/a/b.tar.gz") == "gz" && extension("/a/.bashrc") == "" && extension("/a.b/c") == ""
+    assert (below("/home/x/y", "/home/x") ?? "?") == "y" && below("/home/xy", "/home/x").is_none()
+}

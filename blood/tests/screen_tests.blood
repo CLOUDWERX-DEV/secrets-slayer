@@ -1,0 +1,195 @@
+/// Drives the full-screen version without a terminal: many sizes, every key, and a whole kill from start to end.
+namespace slayer.tests
+
+struct Screen { s: slayer.state.State, pen: slayer.draw.Pen, w: i64, h: i64, home: str }
+
+priv fn Screen.new(name: str, w: i64, h: i64) -> Screen needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode,
+    slayer.art.Maths
+} fails { slayer.Fault } {
+    let home = folder(name)
+    let _ = slayer.demo.build(home)?
+    let cfg = slayer.config.Config.demo(home)
+    cfg.set.motion = false
+    let pen = slayer.draw.Pen { buf: slayer.screen.Buf.new(1, 1, .Full), hits: slayer.draw.Hits.new() }
+    let x = Screen { s: slayer.state.State.new(move cfg, 1000000000, 7), pen, w, h, home }
+    x.wait()
+    let _ = x.key(.Esc)
+    x
+}
+
+/// Does all the work that's waiting.
+priv fn Screen.wait(mut x: Screen) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode
+} {
+    let rules = x.s.cfg.rules() ?? return
+    while !x.s.orders.is_empty() {
+        let news: Vec<slayer.state.News> = []
+        for o in std.mem.take(mut x.s.orders) { slayer.tui.perform(o, rules, slayer.Progress.new(), { move n => news.push(move n) }) }
+        for n in move news { x.s.hear(move n) }
+    }
+}
+
+priv fn Screen.draw(mut x: Screen) -> str needs { slayer.art.Maths, std.sys.Env } {
+    x.s.gore.step(0.05, x.h.to_f32() * 2.0)
+    x.pen.buf = slayer.screen.Buf.new(x.w, x.h, .Full)
+    slayer.draw.draw(mut x.pen, mut x.s)
+    let out = ""
+    for y in 0..x.h {
+        for c in 0..x.w { out.push(x.pen.buf.symbol(x.pen.buf.at(c, y))) }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn Screen.send(mut x: Screen, e: slayer.keys.Event) -> str needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, slayer.sql.Lib, slayer.zstd.Zstd, slayer.art.Maths
+} {
+    let _ = slayer.tui.handle(mut x.s, mut x.pen.hits, e)
+    x.draw()
+}
+
+priv fn Screen.key(mut x: Screen, code: slayer.keys.Code) -> str needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, slayer.sql.Lib, slayer.zstd.Zstd, slayer.art.Maths
+} { x.send(.Key(slayer.keys.Key { code })) }
+
+priv fn Screen.press(mut x: Screen, letter: str) -> str needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, slayer.sql.Lib, slayer.zstd.Zstd, slayer.art.Maths
+} { x.key(.Char(letter.byte(0).to_u32())) }
+
+priv fn Screen.click(mut x: Screen, what: str) -> str needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, slayer.sql.Lib, slayer.zstd.Zstd, slayer.art.Maths
+} {
+    let y: i64 = 0
+    for line in x.draw().split("\n") {
+        let at = std.text.find(line, what) ?? line.len()
+        if at < line.len() { return x.send(.Mouse { what: .Left, x: slayer.term.width(line[..at].clone()).to_i64(), y }) }
+        y += 1
+    }
+    "nothing on screen says $what"
+}
+
+test "a whole kill with the mouse" {
+    provide { World } {
+        let x = Screen.new("kill", 140, 42)?
+        defer gone(x.home)
+        let first = x.draw()
+        assert first.contains("9 of 9 marked") && first.contains("SLAY 27 copies")
+        assert x.click("SLAY 27").contains("Slay 24 copies of 9 secrets?")
+        assert x.click("Also the 3 cursed").contains("Slay 27 copies of 9 secrets?")
+        let _ = x.click("SLAY THEM")
+        x.wait()
+        let end = x.draw()
+        assert end.contains("they're gone") && end.contains("https://github.com/settings/tokens")
+        let _ = x.click("done")
+        assert x.draw().contains("No secrets in your logs")
+        assert x.s.cfg.set.body_count == 27
+    }
+}
+
+test "no secret is ever on screen unless uncovered" {
+    provide { World } {
+        let x = Screen.new("covered", 140, 42)?
+        defer gone(x.home)
+        let f = slayer.demo.fakes()
+        let values = [f.github, f.openai, f.anthropic, f.aws, f.stripe, f.database, f.router]
+        for _ in 0..9 {
+            let all = "${x.draw()}${x.press("v")}"
+            for v in values { assert !all.contains(v) }
+            let _ = x.key(.Esc)
+            let _ = x.key(.Down)
+        }
+        let _ = x.key(.Home)
+        let _ = x.press("v")
+        assert x.press("x").contains(slayer.demo.fakes().anthropic[..40].clone())
+    }
+}
+
+test "apps and spared places are left alone" {
+    provide { World } {
+        let x = Screen.new("spared", 140, 42)?
+        defer gone(x.home)
+        assert x.click("Codex").contains("SLAY 21 copies")
+        // Spare one of the places of the first one.
+        let _ = x.key(.Tab)
+        let _ = x.click("KILL LIST")
+        let _ = x.key(.Home)
+        let _ = x.key(.Tab)
+        assert x.press(" ").contains("SLAY 20 copies")
+        let _ = x.press("s")
+        let _ = x.press("c")
+        let _ = x.key(.Enter)
+        x.wait()
+        let (total, survivors): (u64, u64) = (0, 1)
+        if x.s.overlay is .Some(.Result(r)) {
+            total = r.outcome.total()
+            survivors = r.outcome.survivors
+        }
+        assert total == 20 && survivors == 0
+        assert has(read("${x.home}/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-demo.jsonl"), slayer.demo.fakes().openai)
+    }
+}
+
+test "hunting finds every spelling" {
+    provide { World } {
+        let x = Screen.new("hunt", 100, 30)?
+        defer gone(x.home)
+        let nas = slayer.demo.fakes().nas
+        let _ = x.press("h")
+        for c in nas.chars() { assert !x.key(.Char(c + 0)).contains(nas) }
+        let _ = x.key(.Enter)
+        x.wait()
+        assert x.draw().contains("1 of 1 marked")
+    }
+}
+
+test "any size and any key is fine" {
+    provide { World } {
+        let keys = "jk avxscl\th/,?ic12gG\u{1b}\u{1b}"
+        let roll: u32 = 7
+        let sizes: Vec<(i64, i64)> = [(1, 1), (20, 5), (44, 12), (50, 16), (62, 20), (80, 24), (84, 28), (100, 30), (132, 40), (300, 90)]
+        for z in sizes {
+            let x = Screen.new("any", z.0, z.1)?
+            for _ in 0..150 {
+                roll = (roll.to_u64() * 1664525 + 1013904223 & 0xFFFFFFFF).to_u32()
+                let c = keys.byte((roll >> 16).to_u64() % keys.len()).to_u32()
+                let _ = x.key(if c == 9 { .Tab } else if c == 27 { .Esc } else { .Char(c) })
+            }
+            x.w = z.1
+            x.h = z.0
+            let _ = x.draw()
+            gone(x.home)
+        }
+    }
+}
+
+test "a frame brings the terminal from the last one to this one" {
+    let a = slayer.screen.Buf.new(6, 2, .Full)
+    let b = slayer.screen.Buf.new(6, 2, .Full)
+    let end = "\u{1b}[39m\u{1b}[49m\u{1b}[59m\u{1b}[0m"
+    assert b.since(a) == end
+    let red = slayer.screen.on(0xFF0000, 0x000001)
+    assert b.text(1, 0, 6, "ab", red.bold()) == 3
+    assert b.since(a) == "\u{1b}[1;2H\u{1b}[1m\u{1b}[38;2;255;0;0;48;2;0;0;1mab$end"
+    // A wide letter that doesn't fit isn't drawn.
+    assert b.text(3, 1, 6, "日本", red) == 5
+    assert b.symbol(b.at(3, 1)) == "日" && b.symbol(b.at(4, 1)) == " "
+    // Letters with accents of their own stay together.
+    assert b.text(0, 1, 6, "e\u{301}x", red) == 2
+    assert b.symbol(b.at(0, 1)) == "e\u{301}"
+}
+
+test "falls back to the nearest of 256" {
+    assert slayer.screen.nearest(0xFF0000) == 196
+    assert slayer.screen.nearest(0x0A0809) == 232
+}
+
+test "every letter is whole" {
+    for l in slayer.sprites.SMALL.split("\n") { assert l.is_empty() || l.len() == 26 }
+    let lines = slayer.sprites.BIG.split("\n")
+    for ch in "SECRTLAY".chars() {
+        let at: u64 = 0
+        while lines[at].len() != 1 || lines[at].byte(0).to_u32() != ch { at += 1 }
+        for i in 1..15u64 { assert lines[at + i].len() == 12 }
+    }
+}

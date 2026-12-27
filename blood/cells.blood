@@ -1,0 +1,224 @@
+/// Reads every text and binary cell of an app's database, whatever its tables are called in this version.
+namespace slayer.cells
+
+/// How to find a row again.
+pub enum Row {
+    Id(i64)
+    /// For tables without row numbers: the values of the primary key.
+    Key(Vec<slayer.sql.Val>)
+}
+
+pub struct Table {
+    pub name: str
+    pub columns: Vec<str>
+    /// Keys, and columns that point at other rows. They're read, but changing one would lose the row.
+    pub fixed: Vec<str>
+    /// Empty when rows have a number.
+    pub key: Vec<str>
+    /// The app's own logins: read to count copies, never changed or shown.
+    pub login: bool
+}
+
+pub struct Cell {
+    pub table: str
+    pub column: str
+    pub row: Row
+    pub bytes: Vec<u8>
+    pub is_text: bool
+    pub fixed: bool
+    pub login: bool
+}
+
+pub fn quote(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+priv fn shown(v: slayer.sql.Val) -> str {
+    match v {
+        .Null => "Null",
+        .Int(n) => "Integer($n)",
+        .Real(x) => {
+            let t = "$x"
+            if t.contains(".") || t.contains("e") || t.contains("n") { "Real($t)" } else { "Real($t.0)" }
+        }
+        .Text(b) => "Text(${slayer.show.quoted(std.text.from_utf8_lossy(b))})",
+        .Blob(b) => {
+            let out = "Blob(["
+            for i in 0..b.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${b[i]}")
+            }
+            "$out])"
+        }
+    }
+}
+
+/// A row as text. Rows are told apart and put in order by it.
+pub fn Row.label(r: Row) -> str {
+    match r {
+        .Id(n) => "Id($n)",
+        .Key(v) => {
+            let out = "Key(["
+            for i in 0..v.len() {
+                if i > 0 { out.push(", ") }
+                out.push(shown(v[i]))
+            }
+            "$out])"
+        }
+    }
+}
+
+pub fn Row.number(r: Row) -> u64 { if r is .Id(n) && n >= 0 { n.to_u64() } else { 0 } }
+
+/// Every row of a small question, as text.
+priv fn ask(db: slayer.sql.Db, sql: str, columns: [u64]) -> Vec<Vec<str>> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let q = db.query(sql, [])?
+    defer slayer.sql.Query.end(move q)
+    let out: Vec<Vec<str>> = []
+    while q.next()? {
+        let row: Vec<str> = []
+        for c in columns { row.push(q.text(c)) }
+        out.push(row)
+    }
+    out
+}
+
+/// The full-text search tables, and whether each keeps its own copy of the text.
+pub fn search_tables(db: slayer.sql.Db) -> Vec<(str, bool)> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let sql = "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'"
+    let out: Vec<(str, bool)> = []
+    for r in ask(db, sql, [0, 1])? {
+        if r[1].lower().contains("using fts5") { out.push((r[0].clone(), !r[1].replace(" ", "").contains("content="))) }
+    }
+    out
+}
+
+priv fn has(v: Vec<str>, x: str) -> bool {
+    for y in v {
+        if y == x { return true }
+    }
+    false
+}
+
+priv const PARTS: [str; 5] = ["_data", "_idx", "_content", "_docsize", "_config"]
+
+/// Whether a table is one the search index keeps its own things in.
+priv fn is_shadow(search: Vec<(str, bool)>, name: str) -> bool {
+    for s in search {
+        for p in PARTS {
+            if name == "${s.0}$p" { return true }
+        }
+    }
+    false
+}
+
+/// Tables and the columns worth reading. Keys and columns other rows point at stay out, they're how rows find each other.
+pub fn tables(db: slayer.sql.Db) -> Vec<Table> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let search = search_tables(db)?
+    let out: Vec<Table> = []
+    for r in ask(db, "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'table'", [0, 1])? {
+        let name = r[0].clone()
+        let virt = r[1].upper().starts_with("CREATE VIRTUAL")
+        let own_text = false
+        for s in search {
+            if s.0 == name && s.1 { own_text = true }
+        }
+        if name.starts_with("sqlite_") || is_shadow(search, name) || (virt && !own_text) { continue }
+        let cols = ask(db, "PRAGMA table_info(${quote(name)})", [1, 5])?
+        let held: Vec<str> = []
+        let primary: Vec<str> = []
+        for c in cols {
+            if c[1] != "0" {
+                held.push(c[0].clone())
+                primary.push(c[0].clone())
+            }
+        }
+        for i in ask(db, "PRAGMA index_list(${quote(name)})", [1, 2])? {
+            if i[1] != "1" { continue }
+            for c in ask(db, "PRAGMA index_info(${quote(i[0])})", [2])? {
+                if !c[0].is_empty() { held.push(c[0].clone()) }
+            }
+        }
+        for f in ask(db, "PRAGMA foreign_key_list(${quote(name)})", [3])? { held.push(f[0].clone()) }
+        let numbered = try {
+            slayer.sql.Query.end(move db.query("SELECT rowid FROM ${quote(name)} LIMIT 0", [])?)
+            true
+        } catch { slayer.Fault { .. } => false }
+        let columns: Vec<str> = []
+        let fixed: Vec<str> = []
+        for c in cols {
+            if has(held, c[0]) { fixed.push(c[0].clone()) } else { columns.push(c[0].clone()) }
+        }
+        let login = slayer.apps.is_login_table(name)
+        out.push(Table { name, columns, fixed, key: if numbered { [] } else { primary }, login })
+    }
+    out
+}
+
+priv fn read_table(db: slayer.sql.Db, t: Table, f: Cell -> bool from { f }) -> bool needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let sql = "SELECT "
+    if t.key.is_empty() { sql.push("rowid") }
+    for i in 0..t.key.len() {
+        if i > 0 { sql.push(", ") }
+        sql.push(quote(t.key[i]))
+    }
+    sql.push(", ")
+    let n = t.columns.len()
+    let all = n + t.fixed.len()
+    for i in 0..all {
+        if i > 0 { sql.push(", ") }
+        sql.push(quote(if i < n { t.columns[i] } else { t.fixed[i - n] }))
+    }
+    sql.push(" FROM ${quote(t.name)}")
+    let q = db.query(sql, [])?
+    defer slayer.sql.Query.end(move q)
+    let skip = slayer.ascii.max(t.key.len(), 1)
+    while q.next()? {
+        for i in 0..all {
+            let .Some((bytes, is_text)) = q.bytes(skip + i, 4) else { continue }
+            let row = if t.key.is_empty() {
+                Row.Id(q.int(0))
+            } else {
+                let v: Vec<slayer.sql.Val> = []
+                for k in 0..skip { v.push(q.val(k)) }
+                Row.Key(v)
+            }
+            let column = if i < n { t.columns[i].clone() } else { t.fixed[i - n].clone() }
+            if !f(Cell { table: t.name.clone(), column, row, bytes, is_text, fixed: i >= n, login: t.login }) { return false }
+        }
+    }
+    true
+}
+
+/// Calls `f` for every cell with text or bytes in it. `f` says whether to go on.
+pub fn each(db: slayer.sql.Db, f: Cell -> bool from { f }) -> Vec<str> needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let trouble: Vec<str> = []
+    for t in tables(db)? {
+        try {
+            if !read_table(db, t, f)? { break }
+        } catch { slayer.Fault { text } => trouble.push("table ${t.name}: $text") }
+    }
+    trouble
+}
+
+/// One cell as it is right now, and whether it's text.
+pub fn read_one(db: slayer.sql.Db, t: Table, column: str, row: Row) -> (Vec<u8>, bool) needs { slayer.sql.Lib } fails { slayer.Fault } {
+    let (cond, values) = condition(t, row, 1)
+    let q = db.query("SELECT ${quote(column)} FROM ${quote(t.name)} WHERE $cond", values)?
+    defer slayer.sql.Query.end(move q)
+    if !q.next()? { fail slayer.Fault { text: "Query returned no rows" } }
+    q.bytes(0, 0) ?? ([], true)
+}
+
+/// The WHERE part that picks one row, with its values numbered from `first`.
+pub fn condition(t: Table, row: Row, first: u64) -> (str, Vec<slayer.sql.Val>) {
+    match row {
+        .Id(n) => ("rowid = ?$first", [slayer.sql.Val.Int(n)]),
+        .Key(v) => {
+            let out = ""
+            for i in 0..t.key.len() {
+                if i > 0 { out.push(" AND ") }
+                out.push("${quote(t.key[i])} IS ?${first + i}")
+            }
+            (out, v.clone())
+        }
+    }
+}

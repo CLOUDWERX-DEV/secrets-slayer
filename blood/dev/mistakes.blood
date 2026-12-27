@@ -1,0 +1,10 @@
+/// Says what's wrong with every settings file in a file of them, split by byte 30, to compare with the original.
+namespace slayer.dev.mistakes
+
+fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let out = ""
+    for text in std.text.from_utf8_lossy(std.sys.Fs.read(std.os.args()[0]) ?? []).split("\u{1e}") {
+        if slayer.mistake.find(text) is .Some(m) { out.push("${m.from} ${m.to} ${m.what}\n") } else { out.push("-\n") }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(out)) ?? ()
+}

@@ -1,0 +1,251 @@
+/// Turns a glob like `~/logs/**/*.{log,txt}` into a pattern, with the rules of the globset crate: `*`, `?` and `[..]`
+/// stay inside one folder, `**` doesn't.
+namespace slayer.glob
+
+@derive(Copy, Eq)
+priv enum Sort {
+    Plain
+    Prefix
+    Suffix
+    Middle
+}
+
+priv struct Token { sort: Sort, text: str }
+
+@derive(Copy)
+priv struct Bad {}
+
+priv struct Parser {
+    chars: Vec<u32>
+    at: u64 = 0
+    branches: Vec<Vec<Token>> = []
+    groups: Vec<u64> = []
+}
+
+/// A compiled glob.
+pub struct Glob { priv pattern: regex.Matcher }
+
+pub fn Glob.new(text: str) -> Option<Glob> {
+    let p = Parser { chars: [], branches: [[]] }
+    for c in text.chars() { p.chars.push(c + 0) }
+    let ok = try {
+        parse(mut p)?
+        true
+    } catch { Bad {} => false }
+    if !ok || p.branches.len() != 1 || !p.groups.is_empty() { return .None }
+    let all: view Vec<Token> = p.branches[0]
+    let body = if all.len() == 1 && all[0].sort == .Prefix { ".*" } else { written(all) }
+    // Paths are bytes, so `?` is one byte too.
+    try {
+        .Some(Glob { pattern: regex.Matcher.compile("(?s-u)^$body$$", unicode: false, budget: .Runtime)? })
+    } catch { regex.Refused { .. } => .None }
+}
+
+pub fn Glob.matches(g: Glob, path: str) -> bool {
+    regex.is_match_bytes(g.pattern, path)
+}
+
+priv fn written(v: Vec<Token>) -> str {
+    let out = ""
+    for t in v { out.push(t.text) }
+    out
+}
+
+/// One character, safe inside a pattern.
+priv fn literal(c: u32) -> str {
+    if c < 0x80 {
+        let b = c.to_u8()
+        if slayer.ascii.is_word(b) || b == '/' { return one(b) }
+    }
+    let bytes: Vec<u8> = []
+    slayer.jsonstr.push_scalar(mut bytes, c)
+    let out = ""
+    for b in bytes { out.push("\\x${hex(b >> 4)}${hex(b & 15)}") }
+    out
+}
+
+priv fn one(b: u8) -> str { std.text.from_utf8_lossy([b]) }
+
+priv fn hex(n: u8) -> str { if n < 10 { one(n + 48) } else { one(n + 87) } }
+
+priv fn peek(p: Parser) -> Option<u32> { p.chars.get_cloned(p.at) }
+
+priv fn before(p: Parser) -> Option<u32> { if p.at >= 2 { p.chars.get_cloned(p.at - 2) } else { .None } }
+
+priv fn push(mut p: Parser, sort: Sort, move text: str) fails { Bad } {
+    if p.branches.is_empty() { fail Bad {} }
+    p.branches[p.branches.len() - 1].push(Token { sort, text })
+}
+
+priv fn parse(mut p: Parser) fails { Bad } {
+    while p.at < p.chars.len() {
+        let c = p.chars[p.at]
+        p.at += 1
+        if c == '?' {
+            push(mut p, .Plain, "[^/]")?
+        } else if c == '*' {
+            star(mut p)?
+        } else if c == '[' {
+            let .Some(text) = class(mut p)? else { fail Bad {} }
+            push(mut p, .Plain, text)?
+        } else if c == '{' {
+            if p.groups.len() >= 100 { fail Bad {} }
+            p.groups.push(p.branches.len())
+            p.branches.push([])
+        } else if c == '}' {
+            close(mut p)?
+        } else if c == ',' && !p.groups.is_empty() {
+            p.branches.push([])
+        } else if c == '\\' {
+            let .Some(next) = peek(p) else { fail Bad {} }
+            p.at += 1
+            push(mut p, .Plain, literal(next))?
+        } else {
+            push(mut p, .Plain, literal(c))?
+        }
+    }
+}
+
+priv fn close(mut p: Parser) fails { Bad } {
+    if p.groups.is_empty() { fail Bad {} }
+    let start = p.groups[p.groups.len() - 1]
+    p.groups.truncate(p.groups.len() - 1)
+    let text = ""
+    for i in start..p.branches.len() {
+        let one = written(p.branches[i])
+        if one.is_empty() { continue }
+        if !text.is_empty() { text.push("|") }
+        text.push(one)
+    }
+    p.branches.truncate(start)
+    if text.is_empty() { push(mut p, .Plain, "")? } else { push(mut p, .Plain, "(?:$text)")? }
+}
+
+priv fn star(mut p: Parser) fails { Bad } {
+    let prev = before(p)
+    if (peek(p) ?? 0) != '*' {
+        push(mut p, .Plain, "[^/]*")?
+        return
+    }
+    p.at += 1
+    let last = p.branches.len() - 1
+    let slash_next = (peek(p) ?? 0) == '/'
+    if p.branches[last].is_empty() {
+        if peek(p).is_some() && !slash_next {
+            push(mut p, .Plain, "[^/]*")?
+        } else {
+            push(mut p, .Prefix, "(?:/?|.*/)")?
+            if slash_next { p.at += 1 }
+        }
+        return
+    }
+    let opened = prev is .Some(c) && (c == ',' || c == '{')
+    if (prev ?? 0) != '/' && (p.branches.len() <= 1 || !opened) {
+        push(mut p, .Plain, "[^/]*")?
+        return
+    }
+    let suffix = true
+    if peek(p) is .Some(c) {
+        if (c == ',' || c == '}') && p.branches.len() >= 2 {
+            suffix = true
+        } else if c == '/' {
+            p.at += 1
+            suffix = false
+        } else {
+            push(mut p, .Plain, "[^/]*")?
+            return
+        }
+    }
+    let was = p.branches[last][p.branches[last].len() - 1].sort
+    p.branches[last].truncate(p.branches[last].len() - 1)
+    if was == .Prefix {
+        push(mut p, .Prefix, "(?:/?|.*/)")?
+    } else if was == .Suffix || suffix {
+        push(mut p, .Suffix, "/.*")?
+    } else {
+        push(mut p, .Middle, "(?:/|/.*/)")?
+    }
+}
+
+priv fn named(name: str) -> Option<Vec<(u32, u32)>> {
+    match name {
+        "alnum" => .Some([(48, 57), (65, 90), (97, 122)]),
+        "alpha" => .Some([(65, 90), (97, 122)]),
+        "blank" => .Some([(9, 9), (32, 32)]),
+        "cntrl" => .Some([(0, 31), (127, 127)]),
+        "digit" => .Some([(48, 57)]),
+        "graph" => .Some([(33, 126)]),
+        "lower" => .Some([(97, 122)]),
+        "print" => .Some([(32, 126)]),
+        "punct" => .Some([(33, 47), (58, 64), (91, 96), (123, 126)]),
+        "space" => .Some([(9, 13), (32, 32)]),
+        "upper" => .Some([(65, 90)]),
+        "xdigit" => .Some([(48, 57), (65, 70), (97, 102)]),
+        _ => .None,
+    }
+}
+
+/// `[:name:]`, after its opening bracket. Moves on only when it's a real one.
+priv fn posix(mut p: Parser) -> Option<Vec<(u32, u32)>> {
+    let i = p.at + 1
+    let name = ""
+    while i + 1 < p.chars.len() && p.chars[i] >= 'a' && p.chars[i] <= 'z' && name.len() < 8 {
+        name.push(one(p.chars[i].to_u8()))
+        i += 1
+    }
+    if i + 1 >= p.chars.len() || p.chars[i] != ':' || p.chars[i + 1] != ']' { return .None }
+    let found = named(name)
+    // Like the crate: an unknown name is used up too, and only its bracket counts.
+    p.at = i + 2
+    found
+}
+
+/// A set of characters, after its opening bracket. None when it's never closed.
+priv fn class(mut p: Parser) -> Option<str> fails { Bad } {
+    let ranges: Vec<(u32, u32)> = []
+    let negated = false
+    if peek(p) is .Some(c) && (c == '!' || c == '^') {
+        p.at += 1
+        negated = true
+    }
+    let first = true
+    let in_range = false
+    while true {
+        let .Some(c) = peek(p) else { return .None }
+        p.at += 1
+        if c == ']' && !first { break }
+        if c == '-' && !first && !in_range {
+            in_range = true
+        } else if c == '[' && !in_range && (peek(p) ?? 0) == ':' {
+            if posix(mut p) is .Some(more) {
+                for r in more { ranges.push(r) }
+            } else {
+                ranges.push((c, c))
+            }
+        } else if in_range {
+            let last = ranges.len() - 1
+            if c < ranges[last].0 { fail Bad {} }
+            ranges[last] = (ranges[last].0, c)
+            in_range = false
+        } else {
+            ranges.push((c, c))
+        }
+        first = false
+    }
+    if in_range { ranges.push(('-', '-')) }
+    let inside = ""
+    for r in ranges {
+        let (lo, hi) = r
+        // A set never matches the slash between folders.
+        if negated || lo > '/' || hi < '/' {
+            inside.push(span(lo, hi))
+        } else {
+            if lo < '/' { inside.push(span(lo, '.')) }
+            if hi > '/' { inside.push(span('0', hi)) }
+        }
+    }
+    if inside.is_empty() { return .Some("[^\\x00-\\xff]") }
+    .Some(if negated { "[^/$inside]" } else { "[$inside]" })
+}
+
+priv fn span(lo: u32, hi: u32) -> str { if lo == hi { literal(lo) } else { "${literal(lo)}-${literal(hi)}" } }

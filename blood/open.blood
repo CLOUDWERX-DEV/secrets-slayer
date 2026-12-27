@@ -1,0 +1,136 @@
+/// Opens a log in an editor, shows it in the file manager, or opens a page.
+namespace slayer.open
+
+// Editors that draw in the terminal, so the screen has to be handed over to them.
+priv const IN_TERMINAL: str = " vim nvim vi nano micro hx helix emacs kak joe ne mcedit less "
+// Editors that take `+LINE FILE`.
+priv const PLUS: str = " vim nvim vi nano micro emacs kak joe ne less gedit gnome-text-editor kate "
+// Editors that take `-g FILE:LINE`.
+priv const GOTO: str = " code codium code-insiders cursor windsurf "
+// Editors that take `FILE:LINE`.
+priv const COLON: str = " hx helix zed zeditor subl "
+
+pub struct Editor { pub program: str, pub args: Vec<str>, pub in_terminal: bool }
+
+priv fn is_mac() -> bool { std.os.target() is .MacOs }
+
+priv fn desktop() -> str { if is_mac() { "open" } else { "xdg-open" } }
+
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in s.chars() {
+        let space = c == 32 || (c >= 9 && c <= 13) || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028
+            || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+        if !space {
+            word.push_char(c)
+        } else if !word.is_empty() {
+            out.push(word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+/// How to open a log at a line: with the editor from the settings, $VISUAL, $EDITOR, or whatever the desktop uses.
+pub fn editor(chosen: str, path: str, line: u64) -> Editor needs { std.sys.Env } {
+    let all = words(chosen)
+    if all.is_empty() { all = words(std.sys.Env.var("VISUAL") ?? "") }
+    if all.is_empty() { all = words(std.sys.Env.var("EDITOR") ?? "") }
+    if all.is_empty() { all.push(desktop()) }
+    let program = all[0].clone()
+    let name = " ${slayer.path.name(program)} "
+    let args: Vec<str> = []
+    for i in 1..all.len() { args.push(all[i].clone()) }
+    let at = slayer.ascii.max(line, 1)
+    if GOTO.contains(name) {
+        args.push("-g")
+        args.push("$path:$at")
+    } else if COLON.contains(name) {
+        args.push("$path:$at")
+    } else {
+        if PLUS.contains(name) { args.push("+$at") }
+        args.push(path.clone())
+    }
+    Editor { program, args, in_terminal: IN_TERMINAL.contains(name) }
+}
+
+/// Why a program can't be started, if it can't.
+priv fn trouble(program: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if program.contains("/") {
+        if !slayer.walk.exists(program) { return .Some("No such file or directory (os error 2)") }
+        return if can_run(program) { Option<str>.None } else { .Some("Permission denied (os error 13)") }
+    }
+    let blocked = false
+    for dir in (std.sys.Env.var("PATH") ?? "/bin:/usr/bin").split(":") {
+        let full = slayer.path.join(if dir.is_empty() { "." } else { dir }, program)
+        if can_run(full) { return .None }
+        if slayer.walk.exists(full) && !slayer.walk.is_dir(full) { blocked = true }
+    }
+    .Some(if blocked { "Permission denied (os error 13)" } else { "No such file or directory (os error 2)" })
+}
+
+priv fn can_run(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let s = std.sys.Fs.stat(path)?
+        s.mode & 73 != 0 && !slayer.walk.is_dir(path)
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Starts a program that lives on its own, without its chatter on our screen.
+pub fn detached(program: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { slayer.Fault } {
+    if trouble(program) is .Some(why) { fail slayer.Fault { text: "couldn't start $program: $why" } }
+    // The shell leaves right away, so nobody has to wait for the program to end.
+    let all: Vec<str> = ["-c", "\"$@\" </dev/null >/dev/null 2>&1 &", "sh", program.clone()]
+    for a in args { all.push(a.clone()) }
+    try { let _ = std.sys.Process.run_status(command("/bin/sh", all, .Null))? } catch { e =>
+        fail slayer.Fault { text: "couldn't start $program: ${slayer.io_text(e)}" }
+    }
+}
+
+priv fn command(program: str, args: Vec<str>, to: std.sys.Stream) -> std.sys.Command needs { std.sys.Env } {
+    let env = Option.Some(slayer.clean.environment())
+    std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", env, stdout: to.clone(), stderr: to.clone(), timeout_ns: 0 }
+}
+
+/// Hands the terminal to an editor and waits until it's done. Says why when it can't start.
+pub fn attached(e: Editor) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if trouble(e.program) is .Some(why) { return .Some(why.clone()) }
+    try {
+        let _ = std.sys.Process.run_status(command(e.program, e.args, .Inherit))?
+        .None
+    } catch { x => .Some(slayer.io_text(x)) }
+}
+
+pub fn page(url: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { slayer.Fault } {
+    if !url.starts_with("https://") { fail slayer.Fault { text: "there's no page for this one" } }
+    detached(desktop(), [url.clone()])?
+}
+
+/// Shows the file in the file manager, selected when the desktop can do that.
+pub fn folder(path: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { slayer.Fault } {
+    if is_mac() {
+        detached("open", ["-R", path.clone()])?
+        return
+    }
+    let uri = ""
+    for b in std.bytes.of_str(path) {
+        if slayer.ascii.is_alnum(b) || slayer.ascii.has(std.bytes.of_str("/-_.~"), b) {
+            uri.push_char(std.text.Char(b.to_u32()))
+        } else {
+            uri.push("%")
+            std.text.push_hex_u64_upper(mut uri, b.to_u64(), 2)
+        }
+    }
+    let ask = command(
+        "gdbus",
+        [
+            "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method",
+            "org.freedesktop.FileManager1.ShowItems", "['file://$uri']", "",
+        ],
+        .Null,
+    )
+    let shown = try { std.sys.Process.run_status(ask)?.status is .Code { code: 0 } } catch { std.sys.IoError { .. } => false }
+    if !shown { detached(desktop(), [slayer.path.parent(path)])? }
+}

@@ -1,0 +1,226 @@
+/// Where each app keeps its chats. Only chat logs are listed here: logins, settings and key files are never opened.
+namespace slayer.apps
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Plain text, or JSON with one record per line.
+    Text
+    /// The same, compressed with zstd.
+    Zstd
+    Sqlite
+}
+
+pub struct Source {
+    pub app: u64
+    pub path: str
+    pub kind: Kind
+    pub what: str
+    pub cursed: Option<Curse>
+}
+
+pub struct App {
+    pub id: str
+    pub name: str
+    pub roots: Vec<str>
+    pub installed: bool
+    pub on: bool
+    /// Which built-in app this is. None for the person's own.
+    priv known: Option<u64>
+    priv globs: Vec<str>
+}
+
+/// Folders of the person's own, from the settings file.
+pub struct CustomApp { pub name: str, pub paths: Vec<str> }
+
+/// A folder from the environment, unless this is a demo.
+priv fn from_env(real: bool, name: str) -> str needs { std.sys.Env } {
+    if real && !name.is_empty() { std.sys.Env.var(name) ?? "" } else { "" }
+}
+
+priv fn roots(k: Known, home: str, real: bool) -> Vec<str> needs { std.sys.Env } {
+    let moved = from_env(real, k.env)
+    if !moved.is_empty() { return [moved] }
+    match k.id {
+        "claude" => [slayer.path.join(home, ".claude")],
+        "codex" => [slayer.path.join(home, ".codex")],
+        "agy" => [slayer.path.join(home, ".gemini/antigravity-cli"), slayer.path.join(home, ".gemini/antigravity")],
+        "opencode" => {
+            let data = from_env(real, "XDG_DATA_HOME")
+            let state = from_env(real, "XDG_STATE_HOME")
+            if data.is_empty() { data = slayer.path.join(home, ".local/share") }
+            if state.is_empty() { state = slayer.path.join(home, ".local/state") }
+            [slayer.path.join(data, "opencode"), slayer.path.join(state, "opencode")]
+        }
+        "hermes" => [slayer.path.join(home, ".hermes")],
+        "pi" => [slayer.path.join(home, ".pi/agent")],
+        _ => [],
+    }
+}
+
+priv fn is_installed(k: Known, roots: Vec<str>) -> bool needs { std.sys.Fs } {
+    for r in roots {
+        for s in k.spots {
+            if !s.path.is_empty() && slayer.walk.exists(slayer.path.join(r, s.path)) { return true }
+        }
+        if slayer.walk.exists(slayer.path.join(r, "opencode.db")) { return true }
+    }
+    false
+}
+
+priv fn listed(v: Vec<str>, x: str) -> bool {
+    for y in v {
+        if y == x { return true }
+    }
+    false
+}
+
+/// Every app this tool knows, with the ones on this computer marked. `demo` is a home folder to use instead of the real
+/// one.
+pub fn detect(demo: Option<str>, custom: Vec<CustomApp>, off: Vec<str>) -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let real = demo.is_none()
+    let home = if demo is .Some(d) { d.clone() } else { std.sys.Env.var("HOME") ?? "" }
+    let apps: Vec<App> = []
+    let all = known()
+    for i in 0..all.len() {
+        let k: view Known = all[i]
+        let roots = roots(k, home, real)
+        let installed = is_installed(k, roots)
+        apps.push(App {
+            id: k.id.clone(),
+            name: k.name.clone(),
+            roots,
+            installed,
+            on: installed && !listed(off, k.id),
+            known: .Some(i),
+            globs: [],
+        })
+    }
+    if !real { return apps }
+    for c in custom {
+        let id = c.name.lower().replace(" ", "-")
+        let globs: Vec<str> = []
+        let roots: Vec<str> = []
+        let installed = false
+        for path in c.paths {
+            let p = path.clone()
+            let g = if p.starts_with("~/") { slayer.path.join(home, p[2..].clone()) } else { p.clone() }
+            let base = glob_base(g)
+            if slayer.walk.exists(base) { installed = true }
+            roots.push(base)
+            globs.push(g)
+        }
+        let on = installed && !listed(off, id)
+        apps.push(App { id, name: c.name.clone(), roots, installed, on, known: .None, globs })
+    }
+    apps
+}
+
+/// The part of a glob before its first wildcard.
+priv fn glob_base(glob: str) -> str {
+    let parts = slayer.path.parts(glob)
+    let n: u64 = 0
+    while n < parts.len() {
+        let wild = false
+        for b in std.bytes.of_str(parts[n]) {
+            if b == '*' || b == '?' || b == '[' || b == '{' { wild = true }
+        }
+        if wild { break }
+        n += 1
+    }
+    slayer.path.from_parts(parts.view_of()[..n])
+}
+
+priv const SKIP: [str; 16] = [
+    "-wal", "-shm", "-journal", ".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".gz", ".zip", ".mp4", ".mp3", ".wav",
+    ".pb",
+]
+
+priv fn kind_of(name: str) -> Option<Kind> {
+    let n = name.lower()
+    for s in SKIP {
+        if n.ends_with(s) { return .None }
+    }
+    if n.ends_with(".zst") { return .Some(.Zstd) }
+    if n.ends_with(".db") || n.ends_with(".sqlite") || n.ends_with(".sqlite3") { return .Some(.Sqlite) }
+    .Some(.Text)
+}
+
+priv struct Seen { paths: std.Set<str> }
+
+priv fn push(mut out: Vec<Source>, mut seen: Seen, app: u64, e: slayer.walk.Entry, what: str, cursed: Option<Curse>) needs { std.sys.Fs } {
+    let .Some(kind) = kind_of(e.name) else { return }
+    // A link could lead out of the app's folder, so it isn't followed.
+    let plain = try {
+        let s = std.sys.Fs.lstat(e.path)?
+        s.kind is .File && s.len > 0
+    } catch { std.sys.IoError { .. } => false }
+    if !plain || seen.paths.contains(e.path) { return }
+    seen.paths.insert(e.path.clone())
+    out.push(Source { app, path: e.path.clone(), kind, what: what.clone(), cursed })
+}
+
+priv fn ends(name: str, with: str) -> bool {
+    if with.is_empty() { return true }
+    for x in with.split(" ") {
+        if name.ends_with(x) { return true }
+    }
+    false
+}
+
+/// Every log file of the apps that are switched on.
+pub fn sources(apps: Vec<App>) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    let all = known()
+    for i in 0..apps.len() {
+        let app: view App = apps[i]
+        if !app.on { continue }
+        let seen = Seen { paths: std.Set.new() }
+        if app.known is .Some(k) {
+            for root in app.roots {
+                for s in all[k].spots {
+                    let deepest: u64 = if s.path.is_empty() { 1 } else { 12 }
+                    for e in slayer.walk.files(slayer.path.join(root, s.path), deepest) {
+                        if e.depth == 0 || ends(e.name, s.ends) { push(mut out, mut seen, i, e, s.what, s.cursed) }
+                    }
+                }
+            }
+        }
+        for glob in app.globs {
+            let g = glob.clone()
+            let .Some(m) = slayer.glob.Glob.new(g) else { continue }
+            let base = glob_base(g)
+            let whole = slayer.walk.is_dir(base) && slayer.path.from_parts(slayer.path.parts(g)) == base
+            for e in slayer.walk.files(base, 1000) {
+                if whole || m.matches(e.path) { push(mut out, mut seen, i, e, "logs", .None) }
+            }
+        }
+    }
+    out
+}
+
+/// Chats these tools can't look inside: Antigravity's older format is encrypted.
+pub fn sealed(apps: Vec<App>) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for a in apps {
+        if !a.on || a.id != "agy" { continue }
+        for r in a.roots {
+            for e in std.sys.Fs.list(slayer.path.join(r, "conversations")) ?? [] {
+                if slayer.path.extension(e.name) == "pb" { n += 1 }
+            }
+        }
+    }
+    n
+}
+
+priv const LOGINS: [str; 9] = [
+    "credential", "account", "env_secret", "machine", "remote_control_enrollments", "hosted_room_", "auth", "migration", "schema_version",
+]
+
+/// Tables that hold an app's own logins and keys. Changing those would sign the person out.
+pub fn is_login_table(table: str) -> bool {
+    let t = table.lower()
+    for x in LOGINS {
+        if t.contains(x) { return true }
+    }
+    false
+}

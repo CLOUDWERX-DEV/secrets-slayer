@@ -1,0 +1,350 @@
+/// Goes through the logs twice: once to find out what the secrets are, once to find every copy of each of them, also
+/// where nothing around it gives it away.
+namespace slayer.scan
+
+pub const HUNTED: str = "hunted"
+
+priv struct Raw {
+    secret: slayer.Secret
+    rule: u64
+    confidence: slayer.rules.Confidence
+    place: slayer.Place
+}
+
+priv struct Copy { who: u64, place: slayer.Place }
+
+/// What came out of one source.
+priv struct Part<T> { source: u64, items: Vec<T>, trouble: Vec<str> }
+
+/// Whether a hit is risky and whether its text is JSON. None when it's machine text that only looked like a secret.
+priv fn weigh(record: [u8], at: u64, own: Option<slayer.apps.Curse>) -> Option<(Option<slayer.apps.Curse>, bool)> {
+    let first: u64 = 0
+    while first < record.len() && is_space(record[first]) { first += 1 }
+    let json = first < record.len() && (record[first] == '{' || record[first] == '[')
+    if !json { return .Some((own, false)) }
+    let .Some(spot) = slayer.json.spot(record, at) else { return .Some((own, true)) }
+    if slayer.json.is_machine_text(spot.path) { return .None }
+    let cursed = own
+    if cursed.is_none() && (slayer.ascii.contains(record, "ignature") || slayer.ascii.contains(record, "ncrypted")) {
+        if slayer.json.parse(record) is .Some(v) && slayer.json.is_signed(v, spot.path) { cursed = .Some(.Signed) }
+    }
+    .Some((cursed, true))
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12 }
+
+/// Where a hit in a text log is, and whether its text was JSON.
+priv fn in_text(source: u64, own: Option<slayer.apps.Curse>, buf: [u8], base: u64, lines: u64, start: u64, len: u64) -> Option<(slayer.Place, bool)> {
+    let (lo, hi) = slayer.feed.line_around(buf, start)
+    let .Some((cursed, json)) = weigh(buf[lo..hi], start - lo, own) else { return .None }
+    let line = lines + std.bytes.count_byte(buf[..lo], '\n') + 1
+    .Some((slayer.Place { source, at: .File { offset: base + start }, line, len, cursed }, json))
+}
+
+/// The same for a cell of a database.
+priv fn in_cell(source: u64, own: Option<slayer.apps.Curse>, c: slayer.cells.Cell, start: u64, len: u64) -> Option<(slayer.Place, bool)> {
+    let risk = if c.fixed { Option.Some(slayer.apps.Curse.Keyed) } else { own }
+    let .Some((cursed, json)) = weigh(c.bytes, start, risk) else { return .None }
+    let at = slayer.At.Cell { table: c.table.clone(), column: c.column.clone(), row: c.row.clone(), offset: start }
+    // A binary cell can hold JSON anywhere, so escaping is taken off there too.
+    .Some((slayer.Place { source, at, line: c.row.number(), len, cursed }, json || !c.is_text))
+}
+
+priv fn size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Every source with its size, biggest first, so no thread is left with a big one at the end.
+priv fn in_order(sources: Vec<slayer.apps.Source>) -> Vec<(u64, u64)> needs { std.sys.Fs } {
+    let order: Vec<(u64, u64)> = []
+    for i in 0..sources.len() { order.push((i, size(sources[i].path))) }
+    order.sort_by { a, b => b.1.cmp(a.1) }
+    order
+}
+
+/// Everything that came out of all sources, with the trouble put on its list.
+priv fn joined<T>(sources: Vec<slayer.apps.Source>, move parts: Vec<Part<T>>, mut trouble: Vec<str>) -> Vec<T> {
+    let out: Vec<T> = []
+    for part in move parts {
+        let Part { source, items, trouble: said } = move part
+        for t in said { trouble.push("${sources[source].path}: $t") }
+        out.append_move(items)
+    }
+    out
+}
+
+priv fn keep(mut out: Vec<Raw>, p: slayer.Progress, bytes: [u8], h: slayer.rules.Hit, spot: Option<(slayer.Place, bool)>) {
+    let .Some((place, escaped)) = spot else { return }
+    out.push(Raw {
+        secret: slayer.Secret.new(slayer.escape.canonical(bytes[h.start..h.end], escaped)),
+        rule: h.rule,
+        confidence: h.confidence,
+        place: place.clone(),
+    })
+    let _ = p.found.fetch_add(1, .Relaxed)
+}
+
+/// Pass 1 on one source: everything that looks like a secret.
+priv fn guesses(i: u64, s: slayer.apps.Source, rules: slayer.rules.Rules, p: slayer.Progress) -> Part<Raw> needs { std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let out: Vec<Raw> = []
+    if p.stopped() { return Part { source: i, items: out, trouble: [] } }
+    let desk = rules.desk()
+    try {
+        let trouble: Vec<str> = []
+        if s.kind == .Sqlite {
+            let db = slayer.sql.Db.open(s.path, .Read)?
+            defer slayer.sql.Db.close(move db)
+            trouble = slayer.cells.each(db, { c =>
+                if !c.login && !c.fixed {
+                    for h in rules.find(mut desk, c.bytes) { keep(mut out, p, c.bytes, h, in_cell(i, s.cursed, c, h.start, h.end - h.start)) }
+                }
+                !p.stopped()
+            })?
+        } else {
+            slayer.feed.pieces(s.path, s.kind == .Zstd, { buf, base, lines =>
+                for h in rules.find(mut desk, buf) {
+                    keep(mut out, p, buf, h, in_text(i, s.cursed, buf, base, lines, h.start, h.end - h.start))
+                }
+                !p.stopped()
+            })?
+        }
+        Part { source: i, items: out, trouble }
+    } catch { slayer.Fault { text } => Part { source: i, items: [], trouble: [text] } }
+}
+
+/// Every spelling of every known value, and whose it is.
+priv struct Net { quick: Option<slayer.skip.Skipper>, finder: Option<slayer.aho.Finder>, owner: Vec<u64>, findings: u64 }
+
+/// A short word also has to stand on its own.
+priv fn fits(buf: [u8], start: u64, end: u64) -> bool {
+    if end - start >= 12 { return true }
+    (!slayer.ascii.is_alnum(buf[start]) || slayer.escape.word_edge_before(buf, start))
+        && (!slayer.ascii.is_alnum(buf[end - 1]) || slayer.escape.word_edge_after(buf, end))
+}
+
+priv fn Net.each(n: Net, buf: [u8], f: (u64, u64, u64) -> () from { f }) {
+    let from: u64 = 0
+    while from < buf.len() {
+        let hit = if n.quick is .Some(q) { q.next(buf, from) } else if n.finder is .Some(s) { s.next(buf, from) } else { Option<slayer.aho.Found>.None }
+        let .Some(m) = hit else { return }
+        f(n.owner[m.word], m.start, m.end)
+        from = m.end
+    }
+}
+
+/// Pass 2 on one source: every copy of the known values.
+priv fn copies_in(i: u64, s: slayer.apps.Source, net: Net, p: slayer.Progress) -> Part<Copy> needs { std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let out: Vec<Copy> = []
+    if p.stopped() { return Part { source: i, items: out, trouble: [] } }
+    try {
+        let trouble: Vec<str> = []
+        if s.kind == .Sqlite {
+            let counted: Vec<bool> = Vec.filled(net.findings, false)
+            {
+                let db = slayer.sql.Db.open(s.path, .Read)?
+                defer slayer.sql.Db.close(move db)
+                trouble = slayer.cells.each(db, { c =>
+                    net.each(c.bytes, { who, start, end =>
+                        counted[who] = true
+                        if !c.login && fits(c.bytes, start, end) {
+                            if in_cell(i, s.cursed, c, start, end - start) is .Some((place, _)) { out.push(Copy { who, place: place.clone() }) }
+                        }
+                    })
+                    !p.stopped()
+                })?
+            }
+            let left: Vec<bool> = Vec.filled(net.findings, false)
+            for file in [s.path.clone(), "${s.path}-wal"] {
+                if !slayer.walk.exists(file) { continue }
+                slayer.feed.pieces(file, false, { buf, _, _ =>
+                    net.each(buf, { who, start, end => if fits(buf, start, end) { left[who] = true } })
+                    !p.stopped()
+                })?
+            }
+            for who in 0..net.findings {
+                if left[who] && !counted[who] {
+                    out.push(Copy { who, place: slayer.Place { source: i, at: .Ghost, line: 0, len: 0, cursed: s.cursed } })
+                }
+            }
+        } else {
+            slayer.feed.pieces(s.path, s.kind == .Zstd, { buf, base, lines =>
+                net.each(buf, { who, start, end =>
+                    if fits(buf, start, end) {
+                        if in_text(i, s.cursed, buf, base, lines, start, end - start) is .Some((place, _)) {
+                            out.push(Copy { who, place: place.clone() })
+                        }
+                    }
+                })
+                !p.stopped()
+            })?
+        }
+        Part { source: i, items: out, trouble }
+    } catch { slayer.Fault { text } => Part { source: i, items: [], trouble: [text] } }
+}
+
+/// Looks for anything that looks like a secret, and for every copy of it. `known` are values the person gave.
+pub fn scan(
+    move sources: Vec<slayer.apps.Source>,
+    rules: Option<slayer.rules.Rules>,
+    known: Vec<slayer.Secret>,
+    p: slayer.Progress,
+) -> slayer.Report needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let began = std.sys.Clock.now()
+    let bytes: u64 = 0
+    for s in sources { bytes += size(s.path) }
+    p.total.store(bytes * if rules.is_some() { 2 } else { 1 }, .Relaxed)
+    let trouble: Vec<str> = []
+    let findings: Vec<slayer.Finding> = []
+    for k in known {
+        findings.push(slayer.Finding {
+            rule: HUNTED,
+            name: "The one you're hunting",
+            confidence: .Sure,
+            secret: k.clone(),
+            prefix: 0,
+            revoke: "",
+            places: [],
+            elsewhere: 0,
+        })
+    }
+    if rules is .Some(r) {
+        let parts = std.tasks.par_map_dynamic(in_order(sources).view_of(), 1, { o =>
+            let part = guesses(o.0, sources[o.0], r, p)
+            let _ = p.done.fetch_add(o.1, .Relaxed)
+            part
+        })
+        gather(mut findings, joined(sources, move parts, mut trouble), r)
+    }
+    let guessed: Vec<Vec<slayer.Place>> = []
+    for i in 0..findings.len() {
+        tidy(mut findings[i].places)
+        guessed.push(findings[i].places.clone())
+    }
+    copies(sources, mut findings, p, mut trouble)
+    for i in 0..findings.len() { demote_if_common(mut findings[i], guessed[i]) }
+    findings.retain { f => !f.places.is_empty() }
+    findings.sort_by { a, b =>
+        if a.confidence != b.confidence { return b.confidence.cmp(a.confidence) }
+        if a.places.len() != b.places.len() { return b.places.len().cmp(a.places.len()) }
+        std.text.cmp(a.name, b.name)
+    }
+    trouble.sort_by { a, b => std.text.cmp(a, b) }
+    trouble.dedup()
+    slayer.Report { sources, findings, trouble, bytes, took_ns: std.sys.Clock.now() - began }
+}
+
+/// A guess that turns up all over ordinary text is a word, not a secret. It keeps only the places where the text around
+/// it said "secret", and says how many others there were.
+priv fn demote_if_common(mut f: slayer.Finding, own: Vec<slayer.Place>) {
+    let guess = f.confidence != .Sure && f.rule != HUNTED
+    let strong = f.secret.len() >= 16 && slayer.judge.is_distinct(f.secret.bytes())
+    if guess && !strong && f.places.len() >= 60 && f.places.len() > own.len() * 12 {
+        f.confidence = .Maybe
+        f.elsewhere = f.places.len() - own.len()
+        f.places = own.clone()
+    }
+}
+
+/// One finding per value, however many times it was seen.
+priv fn gather(mut findings: Vec<slayer.Finding>, move raws: Vec<Raw>, rules: slayer.rules.Rules) {
+    let by: std.Map<Vec<u8>, u64> = std.Map.new()
+    for i in 0..findings.len() { by.insert(slayer.ascii.owned(findings[i].secret.bytes()), i) }
+    for raw in move raws {
+        let Raw { secret, rule: number, confidence, place } = move raw
+        let rule = rules.get(rules.list[number].id) ?? rules.list[number]
+        let key = slayer.ascii.owned(secret.bytes())
+        if by.lookup(key) is .Some(i) {
+            if confidence > findings[i].confidence {
+                findings[i].rule = rule.id.clone()
+                findings[i].name = rule.name.clone()
+                findings[i].confidence = confidence
+                findings[i].prefix = rule.prefix
+                findings[i].revoke = rule.revoke.clone()
+            }
+            findings[i].places.push(place)
+        } else {
+            by.insert(key, findings.len())
+            findings.push(slayer.Finding {
+                rule: rule.id.clone(),
+                name: rule.name.clone(),
+                confidence,
+                secret,
+                prefix: rule.prefix,
+                revoke: rule.revoke.clone(),
+                places: [place],
+                elsewhere: 0,
+            })
+        }
+    }
+}
+
+/// Whether finding this text somewhere else means it's the same secret, and not just the same word.
+pub fn worth_following(f: slayer.Finding) -> bool {
+    f.rule == HUNTED || slayer.judge.is_distinct(f.secret.bytes()) || (f.confidence == .Sure && f.secret.len() >= 12)
+}
+
+/// Finds every spelling of every known value in every source.
+priv fn copies(
+    sources: Vec<slayer.apps.Source>,
+    mut findings: Vec<slayer.Finding>,
+    p: slayer.Progress,
+    mut trouble: Vec<str>,
+) needs { std.sys.Fs, std.tasks.Tasks, slayer.sql.Lib, slayer.zstd.Zstd } {
+    let words: Vec<Vec<u8>> = []
+    let owner: Vec<u64> = []
+    for i in 0..findings.len() {
+        if !worth_following(findings[i]) { continue }
+        for s in slayer.escape.spellings(findings[i].secret.bytes()) {
+            words.push(s.clone())
+            owner.push(i)
+        }
+    }
+    if words.is_empty() { return }
+    let quick = slayer.skip.Skipper.new(words)
+    // The thorough one is only for values that are too short to skip over anything.
+    let finder: Option<slayer.aho.Finder> = if quick.is_none() { .Some(slayer.aho.Finder.new(words, false)) } else { .None }
+    let net = Net { quick, finder, owner, findings: findings.len() }
+    let parts = std.tasks.par_map_dynamic(in_order(sources).view_of(), 1, { o =>
+        let part = copies_in(o.0, sources[o.0], net, p)
+        let _ = p.done.fetch_add(o.1, .Relaxed)
+        part
+    })
+    for c in move joined(sources, move parts, mut trouble) {
+        let Copy { who, place } = move c
+        findings[who].places.push(place)
+    }
+    for i in 0..findings.len() { tidy(mut findings[i].places) }
+}
+
+priv struct Sorted { group: str, place: slayer.Place }
+
+/// Puts places in order and drops the ones that are inside another.
+priv fn tidy(mut places: Vec<slayer.Place>) {
+    let all: Vec<Sorted> = []
+    for p in places {
+        let group = match p.at {
+            .File { .. } => "",
+            .Cell { table, column, row, .. } => "$table\0${row.label()}\0$column",
+            .Ghost => "\u{10ffff}",
+        }
+        all.push(Sorted { group, place: p.clone() })
+    }
+    all.sort_by { a, b =>
+        if a.place.source != b.place.source { return a.place.source.cmp(b.place.source) }
+        let g = std.text.cmp(a.group, b.group)
+        if !(g is .Equal) { return g }
+        let (x, y) = (a.place.at.offset(), b.place.at.offset())
+        if x != y { return x.cmp(y) }
+        b.place.len.cmp(a.place.len)
+    }
+    places.clear()
+    let end: u64 = 0
+    for i in 0..all.len() {
+        let s = all[i]
+        let same = i > 0 && all[i - 1].place.source == s.place.source && all[i - 1].group == s.group
+        if !same || s.place.at.offset() >= end {
+            end = s.place.at.offset() + slayer.ascii.max(s.place.len, 1)
+            places.push(s.place.clone())
+        }
+    }
+}

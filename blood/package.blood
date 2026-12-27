@@ -1,0 +1,50 @@
+Package {
+    name: "slayer"
+    version: "0.2.0"
+    entry: "slayer.main"
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "toml", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "ZSTD_*", "memcpy", "strlen", "sinf", "cosf", "chmod", "mallopt"]
+        common: Link {
+            c_sources: [
+                "c/sqlite3.c",
+                "c/zstd/common/debug.c",
+                "c/zstd/common/entropy_common.c",
+                "c/zstd/common/error_private.c",
+                "c/zstd/common/fse_decompress.c",
+                "c/zstd/common/pool.c",
+                "c/zstd/common/threading.c",
+                "c/zstd/common/xxhash.c",
+                "c/zstd/common/zstd_common.c",
+                "c/zstd/compress/fse_compress.c",
+                "c/zstd/compress/hist.c",
+                "c/zstd/compress/huf_compress.c",
+                "c/zstd/compress/zstd_compress.c",
+                "c/zstd/compress/zstd_compress_literals.c",
+                "c/zstd/compress/zstd_compress_sequences.c",
+                "c/zstd/compress/zstd_compress_superblock.c",
+                "c/zstd/compress/zstd_double_fast.c",
+                "c/zstd/compress/zstd_fast.c",
+                "c/zstd/compress/zstd_lazy.c",
+                "c/zstd/compress/zstd_ldm.c",
+                "c/zstd/compress/zstd_opt.c",
+                "c/zstd/compress/zstd_preSplit.c",
+                "c/zstd/compress/zstdmt_compress.c",
+                "c/zstd/decompress/huf_decompress.c",
+                "c/zstd/decompress/zstd_ddict.c",
+                "c/zstd/decompress/zstd_decompress.c",
+                "c/zstd/decompress/zstd_decompress_block.c",
+            ]
+            include_dirs: ["c"]
+            c_flags: [
+                "-O3", "-DSQLITE_CORE", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1", "-DSQLITE_ENABLE_API_ARMOR",
+                "-DSQLITE_ENABLE_COLUMN_METADATA", "-DSQLITE_ENABLE_DBSTAT_VTAB", "-DSQLITE_ENABLE_FTS3",
+                "-DSQLITE_ENABLE_FTS3_PARENTHESIS", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_JSON1",
+                "-DSQLITE_ENABLE_RTREE", "-DSQLITE_ENABLE_STAT4", "-DSQLITE_SOUNDEX", "-DSQLITE_THREADSAFE=1",
+                "-DSQLITE_USE_URI", "-DHAVE_USLEEP=1", "-DHAVE_ISNAN", "-DHAVE_LOCALTIME_R", "-DSQLITE_OMIT_LOAD_EXTENSION",
+                "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_LIB_DEPRECATED=0",
+            ]
+            libs: ["m"]
+        }
+    }
+}
