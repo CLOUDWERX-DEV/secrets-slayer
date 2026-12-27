@@ -44,6 +44,11 @@ fn known_shapes() {
 }
 
 #[test]
+fn every_shape_can_be_read() {
+    assert!(Rules::new(&[]).unwrap().list.iter().all(|r| matches!(r.pattern, Pattern::None) || r.pattern.get().is_some()));
+}
+
+#[test]
 fn passwords_in_settings() {
     let p = format!("{}!q", mixed(9));
     only(&format!("DB_PASSWORD={p}\n"), &p, "assigned");
@@ -226,5 +231,16 @@ fn guessing_by_hand_finds_what_the_patterns_find() {
     for _ in 0..60_000 {
         let t = dice.text(&pieces, 14);
         assert_eq!(guess::differs(t.as_bytes()), None, "in {t:?}");
+    }
+}
+
+#[test]
+fn a_key_at_the_end_of_a_search_is_found_whole() {
+    let key = mixed(60);
+    let r = Rules::new(&[]).unwrap();
+    for far in 4000..4200 {
+        let text = format!("bearer {}bearer {key} and more", "w ".repeat(far / 2));
+        let hits = r.find(text.as_bytes());
+        assert_eq!(hits.iter().map(|h| &text[h.start..h.end]).collect::<Vec<_>>(), vec![key.as_str()], "{far} away");
     }
 }

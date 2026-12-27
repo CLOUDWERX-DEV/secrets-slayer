@@ -235,6 +235,11 @@ pub fn may_be_told(b: &[u8]) -> bool {
     })
 }
 
+/// Whether a Resend key goes on after its `re_`. Lots of names in code have that in them.
+pub fn may_be_resend(buf: &[u8], at: usize) -> bool {
+    buf.get(at..at + 9).is_some_and(|b| b[8] == b'_' && b[..8].iter().all(u8::is_ascii_alphanumeric))
+}
+
 /// Knows where the next address with a name and a password in it may be, so the ones without cost nothing.
 #[derive(Default)]
 pub struct Logins {

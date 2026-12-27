@@ -95,8 +95,11 @@ priv fn bare_end(buf: [u8], from: u64) -> u64 {
     i
 }
 
+/// Anything shorter isn't taken for a secret.
+priv const SHORTEST: u64 = 6
+
 priv fn grade(v: [u8], quoted: bool, passwordish: bool) -> Option<slayer.rules.Confidence> {
-    if v.len() < 6 || slayer.judge.is_stand_in(v) || slayer.judge.is_code(v) { return .None }
+    if v.len() < SHORTEST || slayer.judge.is_stand_in(v) || slayer.judge.is_code(v) { return .None }
     let m = slayer.judge.Mix.of(v)
     if slayer.ascii.has(v, ' ') && !(m.digit && passwordish) { return .None }
     if passwordish && slayer.judge.is_distinct(v) { return .Some(.Likely) }
@@ -109,8 +112,6 @@ priv fn assigned(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64
     d.found.clear()
     if !slayer.quick.settings(buf, lo, hi, mut d.found) { by_pattern(g, mut d, buf, lo, hi) }
     for s in d.found {
-        let low = slayer.ascii.lower(buf[s.lo..s.hi])
-        if about_a_secret(low) { continue }
         let quoted = s.quote_hi > s.quote_lo
         let end = s.end
         if quoted {
@@ -121,6 +122,10 @@ priv fn assigned(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64
         }
         // A bare name with a call or an index after it is code.
         if !quoted && end < buf.len() && (buf[end] == '(' || buf[end] == '[') { continue }
+        // Most values are numbers or words, and that's quicker to see than what the name means.
+        if end - s.end < SHORTEST { continue }
+        let low = slayer.ascii.lower(buf[s.lo..s.hi])
+        if about_a_secret(low) { continue }
         let passwordish = slayer.ascii.contains(low, "pass") || slayer.ascii.contains(low, "pwd")
         if grade(buf[s.end..end], quoted, passwordish) is .Some(confidence) {
             hits.push(slayer.rules.Hit { start: s.end, end, rule, confidence })

@@ -73,12 +73,11 @@ priv fn keep(mut out: Vec<Raw>, p: slayer.Progress, bytes: [u8], h: slayer.rules
 }
 
 /// Pass 1 on one task: everything that looks like a secret.
-priv fn guesses(t: slayer.work.Task, s: slayer.apps.Source, rules: slayer.rules.Rules, p: slayer.Progress, mut buf: std.bytes.Bytes) -> slayer.work.Done<Raw> needs {
+priv fn guesses(t: slayer.work.Task, s: slayer.apps.Source, rules: slayer.rules.Rules, p: slayer.Progress, mut desk: slayer.rules.Desk, mut buf: std.bytes.Bytes) -> slayer.work.Done<Raw> needs {
     std.sys.Fs, slayer.sql.Lib, slayer.zstd.Zstd
 } {
     let i = t.source
     let out: Vec<Raw> = []
-    let desk = rules.desk()
     let lines_read: u64 = 0
     try {
         let trouble: Vec<str> = []
@@ -225,10 +224,11 @@ pub fn scan(
         let queue = slayer.work.Queue.new(sources, false)
         let all = std.tasks.par_map_dynamic(slayer.work.workers().view_of(), 1, { _ =>
             let mine: Vec<(u64, slayer.work.Done<Raw>)> = []
+            let desk = r.desk()
             let buf = std.bytes.Bytes.new()
             while queue.take(p) is .Some(i) {
                 let t: view slayer.work.Task = queue.tasks[i]
-                mine.push((i, guesses(t, sources[t.source], r, p, mut buf)))
+                mine.push((i, guesses(t, sources[t.source], r, p, mut desk, mut buf)))
                 queue.finished(i, p, mut buf)
             }
             mine

@@ -43,7 +43,7 @@ test "addresses without a login are left out and none with one" {
     let b = r.desk()
     let dice = slayer.gore.Dice.new(41)
     let pieces: Vec<str> = [
-        "http", "https", "postgres://app:", "redis://:Vb9wQz@db", "postgres", "x", "://", "://", "://", ":", ":", "@", "@", "/", " ", "\n", "\"", "app", "Zq7!kPw", "Tr0ub4dor", "db.local", "a@b",
+        "http", "https", "postgres://app:", "re_", "re_Ab3dE5fG_", "Ab3dE5fG", "_", "hJ9kL2mN4pQ6rS8tU3wX", "redis://:Vb9wQz@db", "postgres", "x", "://", "://", "://", ":", ":", "@", "@", "/", " ", "\n", "\"", "app", "Zq7!kPw", "Tr0ub4dor", "db.local", "a@b",
         "é", "\u{a0}", "\\", "<", "[::1]", "${std.text.repeat("k", 70)}", "${std.text.repeat("Ab3", 45)}", "${std.text.repeat("w ", 2100)}",
     ]
     let some: u64 = 0

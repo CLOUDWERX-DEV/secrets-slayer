@@ -51,40 +51,23 @@ static SPEECH: LazyLock<Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 
-/// Names that hold something about a secret instead of the secret: `max_tokens`, `password_hash`, `token_count`.
-fn about_a_secret(name: &[u8]) -> bool {
-    let n = String::from_utf8_lossy(name).to_ascii_lowercase();
-    let n = n.trim_matches(['_', '-', '.']);
-    n.ends_with("tokens")
-        || [
-            "count", "hash", "digest", "path", "file", "name", "url", "uri", "id", "type", "length", "len", "hint", "label", "field", "env", "var",
-            "limit", "usage", "budget", "prompt", "policy", "strength", "expires", "expiry", "at", "ttl", "manager", "required", "enabled", "mode",
-            "store",
-        ]
-        .iter()
-        .any(|e| {
-            n.ends_with(&format!("_{e}"))
-                || n.ends_with(&format!("credential{e}"))
-                || n.ends_with(&format!("secret{e}"))
-                || n.ends_with(&format!("-{e}"))
-                || n.ends_with(&format!("token{e}"))
-                || n.ends_with(&format!("password{e}"))
-        })
-        || [
-            "public",
-            "tokeniz",
-            "element",
-            "page_token",
-            "next_token",
-            "cancellation",
-            "special_token",
-            "eos_token",
-            "bos_token",
-            "pad_token",
-            "per_token",
-        ]
-        .iter()
-        .any(|x| n.contains(x))
+/// Endings of names that hold something about a secret instead of the secret, when one of `HEADS` is in front of them.
+const ABOUT: [&str; 32] = [
+    "count", "hash", "digest", "path", "file", "name", "url", "uri", "id", "type", "length", "len", "hint", "label", "field", "env", "var", "limit",
+    "usage", "budget", "prompt", "policy", "strength", "expires", "expiry", "at", "ttl", "manager", "required", "enabled", "mode", "store",
+];
+const HEADS: [&str; 6] = ["_", "credential", "secret", "-", "token", "password"];
+const NOT_SECRET: [&str; 11] =
+    ["public", "tokeniz", "element", "page_token", "next_token", "cancellation", "special_token", "eos_token", "bos_token", "pad_token", "per_token"];
+
+/// `max_tokens`, `password_hash`, `token_count`. The name has to be lowercase.
+fn about_a_secret(low: &[u8]) -> bool {
+    let edge = |b: &u8| matches!(b, b'_' | b'-' | b'.');
+    let from = low.iter().position(|b| !edge(b)).unwrap_or(low.len());
+    let to = low.iter().rposition(|b| !edge(b)).map_or(from, |i| i + 1);
+    let n = &low[from..to];
+    let about = |e: &str| n.strip_suffix(e.as_bytes()).is_some_and(|rest| HEADS.iter().any(|h| rest.ends_with(h.as_bytes())));
+    n.ends_with(b"tokens") || ABOUT.iter().any(|e| about(e)) || NOT_SECRET.iter().any(|x| n.windows(x.len()).any(|w| w == x.as_bytes()))
 }
 
 /// The end of a quoted value: up to the same quote, minus the backslashes that belong to it.
@@ -120,8 +103,11 @@ fn bare_end(buf: &[u8], from: usize) -> usize {
     i
 }
 
+/// Anything shorter isn't taken for a secret.
+const SHORTEST: usize = 6;
+
 fn grade(v: &[u8], quoted: bool, passwordish: bool) -> Option<Confidence> {
-    if v.len() < 6 || judge::is_stand_in(v) || judge::is_code(v) {
+    if v.len() < SHORTEST || judge::is_stand_in(v) || judge::is_code(v) {
         return None;
     }
     let m = judge::Mix::of(v);
@@ -144,10 +130,6 @@ fn assigned(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
         found = by_pattern(buf, lo, hi);
     }
     for s in found {
-        let name = &buf[s.lo..s.hi];
-        if about_a_secret(name) {
-            continue;
-        }
         let quote = &buf[s.quote..s.end];
         let end = if quote.is_empty() {
             bare_end(buf, s.end)
@@ -159,8 +141,15 @@ fn assigned(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
         if quote.is_empty() && matches!(buf.get(end), Some(b'(' | b'[')) {
             continue;
         }
-        let low = name.to_ascii_lowercase();
-        let passwordish = memchr::memmem::find(&low, b"pass").is_some() || memchr::memmem::find(&low, b"pwd").is_some();
+        // Most values are numbers or words, and that's quicker to see than what the name means.
+        if end - s.end < SHORTEST {
+            continue;
+        }
+        let low = buf[s.lo..s.hi].to_ascii_lowercase();
+        if about_a_secret(&low) {
+            continue;
+        }
+        let passwordish = low.windows(4).any(|w| w == b"pass") || low.windows(3).any(|w| w == b"pwd");
         if let Some(confidence) = grade(&buf[s.end..end], !quote.is_empty(), passwordish) {
             hits.push(Hit { start: s.end, end, rule: ASSIGNED, confidence });
         }

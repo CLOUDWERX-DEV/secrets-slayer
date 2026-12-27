@@ -105,3 +105,9 @@ test "your own rules count" {
         assert found(big, "<$v>") == (if n < 5000 || n > 9000 { "" } else { "$v=big" })
     }
 }
+
+test "a key at the end of a search is found whole" {
+    let r = slayer.rules.Rules.new([])?
+    let key = mixed(60)
+    for far in 2000..2100u64 { assert found(r, "bearer ${std.text.repeat("w ", far)}bearer $key and more") == "$key=bearer" }
+}
