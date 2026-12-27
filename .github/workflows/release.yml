@@ -44,7 +44,7 @@ jobs:
         working-directory: blood
       - run: blood test --release
         working-directory: blood
-      - run: blood build slayer.main -o ../slayer
+      - run: blood build slayer.main --lto full -o ../slayer
         working-directory: blood
       - run: ./slayer --demo slay --yes --cursed
       - run: scripts/package.sh blood slayer "$GITHUB_REF_NAME" ${{ matrix.name }}

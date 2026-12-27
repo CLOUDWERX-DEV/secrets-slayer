@@ -3,15 +3,23 @@
 ///     cost FILE
 namespace slayer.dev.cost
 
+priv fn ms(from: u64, to: u64) -> str { "${(to - from) / 1000000}.${(to - from) / 100000 % 10} ms" }
+
 fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, slayer.rules.BadRule } {
     let data = std.sys.Fs.read(std.os.args()[0])?
-    let r = slayer.rules.Rules.new([])?
-    let desk = r.desk()
     let t0 = std.sys.Clock.now()
-    let words = r.count(data)
+    let r = slayer.rules.Rules.new([])?
     let t1 = std.sys.Clock.now()
-    let hits = r.find(mut desk, data).len()
+    let desk = r.desk()
     let t2 = std.sys.Clock.now()
-    std.sys.Stdio.eprintln("${data.len() / 1000000} MB, $words keywords in ${(t1 - t0) / 1000000} ms, everything in ${(t2 - t1) / 1000000} ms, $hits hits")
+    let words = r.count(data)
+    let t3 = std.sys.Clock.now()
+    let hits = r.find(mut desk, data).len()
+    let t4 = std.sys.Clock.now()
+    let known: Vec<Vec<u8>> = [slayer.ascii.owned(std.bytes.of_str("there-is-no-such-secret-anywhere-1"))]
+    let scratch = slayer.teddy.scratch()
+    let far = slayer.net.Net.new(known).find(data, mut scratch).len()
+    let t5 = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("${data.len() / 1000000} MB. Rules ${ms(t0, t1)}, desk ${ms(t1, t2)}, $words keywords ${ms(t2, t3)}, $hits hits ${ms(t3, t4)}, one known value ${ms(t4, t5)} $far")
     0
 }

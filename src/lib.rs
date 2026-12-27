@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod art;
+pub mod clean;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -12,5 +13,6 @@ pub mod open;
 pub mod rules;
 pub mod scan;
 pub mod secret;
+mod teddy;
 pub mod tui;
 pub mod wipe;

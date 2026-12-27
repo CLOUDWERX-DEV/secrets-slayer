@@ -16,6 +16,8 @@ pub struct Source {
     pub kind: Kind
     pub what: str
     pub cursed: Option<Curse>
+    /// How big it was when it was found.
+    pub size: u64
 }
 
 pub struct App {
@@ -150,13 +152,13 @@ priv struct Seen { paths: std.Set<str> }
 priv fn push(mut out: Vec<Source>, mut seen: Seen, app: u64, e: slayer.walk.Entry, what: str, cursed: Option<Curse>) needs { std.sys.Fs } {
     let .Some(kind) = kind_of(e.name) else { return }
     // A link could lead out of the app's folder, so it isn't followed.
-    let plain = try {
+    let size = try {
         let s = std.sys.Fs.lstat(e.path)?
-        s.kind is .File && s.len > 0
-    } catch { std.sys.IoError { .. } => false }
-    if !plain || seen.paths.contains(e.path) { return }
+        if s.kind is .File { s.len } else { 0 }
+    } catch { std.sys.IoError { .. } => 0 }
+    if size == 0 || seen.paths.contains(e.path) { return }
     seen.paths.insert(e.path.clone())
-    out.push(Source { app, path: e.path.clone(), kind, what: what.clone(), cursed })
+    out.push(Source { app, path: e.path.clone(), kind, what: what.clone(), cursed, size })
 }
 
 priv fn ends(name: str, with: str) -> bool {

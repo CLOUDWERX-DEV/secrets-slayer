@@ -1,17 +1,17 @@
 namespace slayer.feed
 
-priv fn check_pieces(zstd: bool) needs { std.sys.Fs, slayer.zstd.Zstd, slayer.sql.Lib } fails { std.sys.IoError, slayer.Fault } {
+priv fn check_pieces() needs { std.sys.Fs, slayer.zstd.Zstd, slayer.sql.Lib } fails { std.sys.IoError, slayer.Fault } {
     let line = "${std.text.repeat("a", 999)}\n"
     let text = slayer.ascii.owned(std.text.repeat(line, 20000))
-    let path = "/tmp/slayer-feed-${if zstd { "z" } else { "t" }}-${std.sys.Fs.temp_seed("x").1}"
+    let path = "/tmp/slayer-feed-${std.sys.Fs.temp_seed("x").1}"
     let size = text.len()
-    let packed = if zstd { slayer.zstd.pack(text) } else { text }
+    let packed = slayer.zstd.pack(text)
     std.sys.Fs.write(path, packed)?
     defer { std.sys.Fs.remove(path) ?? () }
     let total: u64 = 0
     let pieces: u64 = 0
     let fine = true
-    slayer.feed.pieces(path, zstd, { b, base, lines =>
+    slayer.feed.unpacked(path, { b, base, lines =>
         if b[b.len() - 1] != '\n' || b.len() % 1000 != 0 || base != lines * 1000 { fine = false }
         total += b.len()
         pieces += 1
@@ -22,8 +22,7 @@ priv fn check_pieces(zstd: bool) needs { std.sys.Fs, slayer.zstd.Zstd, slayer.sq
 
 test "pieces keep lines whole and count them" {
     provide { std.sys.SystemFs, slayer.zstd.Zstd, slayer.sql.Lib } {
-        check_pieces(false)?
-        check_pieces(true)?
+        check_pieces()?
     }
 }
 
@@ -41,5 +40,36 @@ test "a log that fills the last piece to the brim is whole" {
             true
         } catch { slayer.Fault { .. } => false }
         assert !whole
+    }
+}
+
+test "pieces of a file fit together" {
+    provide { std.sys.SystemFs } {
+        let path = "/tmp/slayer-feed-${std.sys.Fs.temp_seed("p").1}"
+        defer { std.sys.Fs.remove(path) ?? () }
+        let key = "-----BEGIN KEY-----\n${std.text.repeat("k\n", 9000)}-----END KEY-----\n"
+        let long = std.text.repeat("x", 3 * PIECE + 5)
+        let many = std.text.repeat("c\n", PIECE)
+        let texts: Vec<str> = [
+            "", "a", many.clone(), long, "$long\n$long\nend", "a\n$long", "${std.text.repeat("a", PIECE - 1)}\n$long\nb\n$many",
+        ]
+        for at in [PIECE - 40, PIECE - 9000, PIECE - 18000, PIECE] { texts.push("${std.text.repeat("b\n", at / 2)}$key$many") }
+        for text in texts {
+            std.sys.Fs.write(path, slayer.ascii.owned(std.bytes.of_str(text)))?
+            let of = count(text.len())
+            let buf = std.bytes.Bytes.new()
+            let all: u64 = 0
+            for i in 0..of {
+                let (from, to, base) = piece(path, i, of, mut buf)?
+                if from == to { continue }
+                let part = buf.view_of()[from..to]
+                assert base == all
+                assert slayer.ascii.same(part, std.bytes.of_str(text)[all..all + part.len()])
+                assert all + part.len() == text.len() || part[part.len() - 1] == '\n'
+                assert slayer.ascii.contains(part, "BEGIN KEY") == slayer.ascii.contains(part, "END KEY")
+                all += part.len()
+            }
+            assert all == text.len()
+        }
     }
 }

@@ -47,12 +47,12 @@ pub fn Skipper.new(words: Vec<Vec<u8>>) -> Option<Skipper> {
     .Some(s)
 }
 
-/// The first match from `from` on, and of the ones that start there the longest.
+/// Every match, also the ones inside others, from left to right.
 @overflow(wrap)
-pub fn Skipper.next(s: Skipper, buf: [u8], from: u64) -> Option<slayer.aho.Found> {
+pub fn Skipper.each(s: Skipper, buf: [u8], sink: slayer.aho.Found -> () from { sink }) {
     let last = s.least - 1
     let jump = s.jump.view_of()
-    let i = from + last
+    let i = last
     while i < buf.len() {
         let far = jump[spot(buf[i - 2], buf[i - 1], buf[i])]
         if far > 0 {
@@ -64,11 +64,10 @@ pub fn Skipper.next(s: Skipper, buf: [u8], from: u64) -> Option<slayer.aho.Found
         while w != NONE {
             let word: view Vec<u8> = s.words[w.to_u64()]
             if start + word.len() <= buf.len() && slayer.ascii.same(buf[start..start + word.len()], word.view_of()) {
-                return .Some(slayer.aho.Found { word: w.to_u64(), start, end: start + word.len() })
+                sink(slayer.aho.Found { word: w.to_u64(), start, end: start + word.len() })
             }
             w = s.more[w.to_u64()]
         }
         i += 1
     }
-    .None
 }

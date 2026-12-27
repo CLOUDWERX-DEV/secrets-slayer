@@ -1,0 +1,137 @@
+/// Cuts all the reading up into tasks and spreads them over all cores.
+namespace slayer.work
+
+@derive(Copy)
+pub enum What {
+    /// One piece of a text log.
+    Piece { n: u64, of: u64 }
+    /// A whole compressed log, those can only be read from front to back.
+    Packed
+    /// Some of the rows of a database.
+    Cells { n: u64, of: u64 }
+    /// One piece of a database file as it is on disk, with what's left of deleted rows in it.
+    Raw { n: u64, of: u64 }
+}
+
+pub struct Task { pub source: u64, pub what: What, pub path: str, priv size: u64 }
+
+/// What came out of a task.
+pub struct Done<T> {
+    pub items: Vec<T> = []
+    /// How many lines it read, for tasks that don't know how many came before.
+    pub lines: u64 = 0
+    pub trouble: Vec<str> = []
+}
+
+/// Databases bigger than this are read in parts of about this size.
+priv const BIG: u64 = 16777216
+/// How much room every worker gets for reading. The system only hands out memory once something is written to it, so this
+/// costs nothing until there's a very long line, and it never has to grow and leave a hole behind.
+priv const ROOM: u64 = 34603008
+
+priv fn size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Everything there is to do, with the biggest sources first.
+priv fn plan(sources: Vec<slayer.apps.Source>, raw: bool) -> Vec<Task> needs { std.sys.Fs } {
+    let order: Vec<u64> = []
+    for i in 0..sources.len() { order.push(i) }
+    order.sort_by { a, b => sources[b].size.cmp(sources[a].size) }
+    let tasks: Vec<Task> = []
+    for i in order {
+        let from: view slayer.apps.Source = sources[i]
+        match from.kind {
+            .Text => {
+                let of = slayer.feed.count(from.size)
+                for n in 0..of {
+                    let size = if n + 1 == of { from.size - n * slayer.feed.PIECE } else { slayer.feed.PIECE }
+                    tasks.push(Task { source: i, what: .Piece { n, of }, path: from.path.clone(), size })
+                }
+            }
+            .Zstd => tasks.push(Task { source: i, what: .Packed, path: from.path.clone(), size: from.size }),
+            .Sqlite => {
+                let of = slayer.ascii.min(slayer.ascii.max(from.size / BIG, 1), 32)
+                for n in 0..of {
+                    // What's left over from dividing goes to the first one, so that it still adds up.
+                    let size = from.size / of + (if n == 0 { from.size % of } else { 0 })
+                    tasks.push(Task { source: i, what: .Cells { n, of }, path: from.path.clone(), size })
+                }
+                if !raw { continue }
+                for file in [from.path.clone(), "${from.path}-wal"] {
+                    if !slayer.walk.exists(file) { continue }
+                    let of = slayer.feed.count(size(file))
+                    for n in 0..of { tasks.push(Task { source: i, what: .Raw { n, of }, path: file.clone(), size: 0 }) }
+                }
+            }
+        }
+    }
+    tasks
+}
+
+/// All tasks, and whose turn it is. Every worker takes the next one until there are none left.
+pub struct Queue {
+    pub tasks: Vec<Task>
+    priv turns: Vec<u64>
+    priv next: std.sync.Atomic<u64>
+}
+
+/// `raw` also reads database files as they are on disk.
+pub fn Queue.new(sources: Vec<slayer.apps.Source>, raw: bool) -> Queue needs { std.sys.Fs } {
+    let tasks = plan(sources, raw)
+    // What can't be split goes first, or it's what everybody waits for at the end.
+    let whole: Vec<u64> = []
+    let turns: Vec<u64> = []
+    for i in 0..tasks.len() {
+        whole.push(if tasks[i].what is .Cells { .. } || tasks[i].what is .Packed { tasks[i].size } else { 0 })
+        turns.push(i)
+    }
+    turns.sort_by { a, b => if whole[a] != whole[b] { whole[b].cmp(whole[a]) } else { a.cmp(b) } }
+    Queue { tasks, turns, next: std.sync.Atomic.new(0u64) }
+}
+
+/// One number for every core.
+pub fn workers() -> Vec<u64> needs { std.tasks.Tasks } {
+    let out: Vec<u64> = []
+    for i in 0..slayer.ascii.max(std.tasks.Tasks.width(), 1) { out.push(i) }
+    out
+}
+
+/// The number of the next task. None when they're all taken, or when it has to stop.
+pub fn Queue.take(q: Queue, p: slayer.Progress) -> Option<u64> {
+    if p.stopped() { return .None }
+    let turn = q.next.fetch_add(1, .Relaxed)
+    if turn < q.turns.len() { .Some(q.turns[turn]) } else { .None }
+}
+
+/// Call this after a task.
+pub fn Queue.finished(q: Queue, i: u64, p: slayer.Progress) { let _ = p.done.fetch_add(q.tasks[i].size, .Relaxed) }
+
+/// Something to read into, for one worker. Ask for something small before this: when a big thing is the first a thread asks for,
+/// glibc keeps it with the thread's other memory, and then all of it is taken.
+pub fn room() -> std.bytes.Bytes { std.bytes.Bytes.with_capacity(ROOM) }
+
+/// Everything all workers found, source by source. `after` tells an item how many lines there were before it.
+pub fn Queue.collect<T>(q: Queue, move all: Vec<Vec<(u64, Done<T>)>>, mut trouble: Vec<str>, after: (mut T, u64) -> () from { after }) -> Vec<(u64, T)> {
+    let done: Vec<(u64, Done<T>)> = []
+    for mine in move all { done.append_move(mine) }
+    done.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<(u64, T)> = []
+    let (lines, last): (u64, u64) = (0, 18446744073709551615)
+    for d in move done {
+        let (i, Done { items, lines: read, trouble: said }) = move d
+        let t: view Task = q.tasks[i]
+        if t.source != last {
+            last = t.source
+            lines = 0
+        }
+        for x in move items {
+            let item = move x
+            after(mut item, lines)
+            out.push((t.source, move item))
+        }
+        lines += read
+        for s in said { trouble.push("${t.path}: $s") }
+    }
+    out
+}

@@ -91,8 +91,8 @@ def poison():
             p.a[m] = c[m]
         p.edge(title, (W - title.shape[1]) // 2, 6, CLOT); p.stamp(title, (W - title.shape[1]) // 2, 6, shine(blood(h=title.shape[0]), t * 640 - 60))
         for cx, name, liquid, big, small, tag in (
-            (104, "RUST", [OXIDE, RUST, EMBER, GOLD], f"{SCAN['rust']:.1f} s", f"{N['size']['rust'] / 1e6:.1f} MB", "BATTLE TESTED"),
-            (296, "BLOOD", [CLOT, GORE, BLOOD, FRESH], f"{SCAN['blood']:.1f} s", f"{N['size']['blood'] / 1e6:.1f} MB", "FRESH AND FAST"),
+            (104, "RUST", [OXIDE, RUST, EMBER, GOLD], f"{SCAN['rust']:.2f} s", f"{N['size']['rust'] / 1e6:.1f} MB", "BATTLE TESTED"),
+            (296, "BLOOD", [CLOT, GORE, BLOOD, FRESH], f"{SCAN['blood']:.2f} s", f"{N['size']['blood'] / 1e6:.1f} MB", "FRESH AND SMALL"),
         ):
             # The bottle: a neck, shoulders and a round belly.
             for y in range(52, 164):
@@ -128,7 +128,7 @@ def race():
     """Two blades cut through three gigabytes of logs, in real proportion."""
     W, H = 400, 176
     rng = np.random.default_rng(2)
-    slow, fast = SCAN["rust"], SCAN["blood"]
+    slow = max(SCAN["rust"], SCAN["blood"])
     F = 56
     glyphs = "01<>{}[]$#@!%&*ABCDEF"
     noise = [["".join(rng.choice(list(glyphs), 46)) for _ in range(2)] for _ in range(2)]
@@ -136,11 +136,11 @@ def race():
     for f in range(F + 14):
         now = min(f / F, 1) * slow
         p = Pic(W, H, VOID)
-        p.text(12, 8, "3 GB OF CHAT LOGS, ONE SCAN", BONE); p.text(W - 60, 8, f"{now:4.1f} s", FRESH)
-        for i, (name, total, a, b) in enumerate((("RUST", slow, RUST, OXIDE), ("BLOOD", fast, FRESH, GORE))):
+        p.text(12, 8, "3 GB OF LOGS, IN SLOW MOTION", BONE); p.text(W - 60, 8, f"{now:4.2f} s", FRESH)
+        for i, (name, total, a, b) in enumerate((("RUST", SCAN["rust"], RUST, OXIDE), ("BLOOD", SCAN["blood"], FRESH, GORE))):
             y, share = 34 + i * 66, min(1, now / total)
             m = letters(name, "metal", 24); p.stamp(m, 12, y, a)
-            p.text(90, y + 4, f"{min(now, total):.1f} s" + ("  DONE" if share >= 1 else ""), BONE if share >= 1 else ASH)
+            p.text(90, y + 4, f"{min(now, total):.2f} s" + ("  DONE" if share >= 1 else ""), BONE if share >= 1 else ASH)
             x0, w = 12, W - 24
             p.box(x0, y + 24, w, 34, PIT)
             for k, row in enumerate(noise[i]): p.text(x0 + 4, y + 25 + k * 16, row, SOOT)
@@ -156,7 +156,7 @@ def race():
                 p.box(x0 + cut, y + 18, 3, 46, SHINE); p.box(x0 + cut - 4, y + 60, 11, 2, 21); p.box(x0 + cut, y + 62, 3, 8, 20)
                 for _ in range(7): p.box(x0 + cut + rng.integers(-3, 26), y + 24 + rng.integers(-8, 40), 2, 2, FRESH if i else EMBER)
         if f >= F:
-            t = f"BLOOD: {slow / fast:.1f} TIMES AS FAST"
+            t = f" {abs(SCAN['rust'] - SCAN['blood']) * 1000:.0f} THOUSANDTHS OF A SECOND APART "
             p.box(0, 88, W, 0, VOID)
             p.mid(159, t, VOID if (f - F) % 6 < 4 else HOT, FRESH if (f - F) % 6 < 4 else VOID)
         frame(p)
@@ -167,7 +167,7 @@ def race():
 def climb():
     """How the Blood version got fast: a chart made of hanging blood."""
     W, H, F = 400, 220, 28
-    bars = [("FIRST", FIRST, CLOT, BLOOD), ("RUST", SCAN["rust"], OXIDE, RUST), ("NOW", SCAN["blood"], GORE, FRESH)]
+    bars = [("FIRST BLOOD", FIRST, CLOT, BLOOD), ("RUST NOW", SCAN["rust"], OXIDE, RUST), ("BLOOD NOW", SCAN["blood"], GORE, FRESH)]
     out = []
     title = letters("SECONDS PER SCAN", "metal", 30)
     for f in range(F + 8):
@@ -187,7 +187,7 @@ def climb():
             k = (f % 14) / 14
             p.box(x + 20 + i * 9, 50 + n + k * k * 60, 2, 4, light)
             if g >= .99:
-                t = f"{v:.1f}"
+                t = f"{v:.1f}" if v > 9 else f"{v:.2f}"
                 p.text(x + w // 2 - len(t) * 8, 50 + n + 4, t, BONE, VOID, 2)
             p.text(x + w // 2 - len(name) * 4, H - 20, name, BONE)
         frame(p)
@@ -199,7 +199,7 @@ def climb():
 def scales():
     """Everything that was measured, as rows of blood."""
     W, H = 400, 232
-    rows = [("SCAN 3 GB", SCAN, "s", 1), ("HUNT ONE SECRET", HUNT, "s", 1), ("START UP", {k: v["wall"] * 1000 for k, v in N["start"].items()}, "ms", 1),
+    rows = [("SCAN 3 GB", SCAN, "s", 2), ("HUNT ONE SECRET", HUNT, "s", 2), ("START UP", {k: v["wall"] * 1000 for k, v in N["start"].items()}, "ms", 1),
             ("PROGRAM SIZE", {k: v / 1e6 for k, v in N["size"].items()}, "MB", 1), ("PEAK MEMORY", {k: v["mb"] for k, v in N["scan"].items()}, "MB", 0)]
     p = Pic(W, H, VOID)
     p.mid(8, "░▒▓ RUST VS BLOOD, SHORTER IS BETTER ▓▒░", FRESH)
@@ -229,13 +229,13 @@ def tomb():
         yy, xx = np.mgrid[0:H, 0:W]
         d = np.hypot(xx - 318, yy - 44); c = dither(np.clip(1.25 - d / 34, 0, 1), [CLOT, GORE, BLOOD, FRESH, HOT]); m = d < 30; p.a[m] = c[m]
         p.box(0, 160, W, 40, PIT); p.fade(0, 154, W, 12, PIT, False)
-        for x, name, n, who in ((40, "RUST", "7+", "STILL IN MEMORY"), (214, "BLOOD", "0", "GONE. ALL OF IT.")):
+        for x, name, n, who in ((40, "BEFORE", "7+", "STILL IN MEMORY"), (214, "AFTER", "0", "GONE. ALL OF IT.")):
             for y in range(46, 172):
                 r = 70 if y > 88 else int(math.sqrt(max(0, 70 ** 2 - ((88 - y) * 1.66) ** 2)))
                 p.box(x + 73 - r - 2, y, 2 * r + 4, 1, SOOT); p.box(x + 73 - r, y, 2 * r, 1, IRON if (y * 7 + x) % 23 else DUST)
                 for k in range(0, 2 * r, 1):
                     if BAYER[y % 4, k % 4] > .55 + .3 * (1 - k / (2 * r)): p.dot(x + 73 - r + k, y, SOOT)
-            m2 = letters(name, "metal", 30); p.stamp(m2, x + 73 - m2.shape[1] // 2 + 1, 63, VOID); p.stamp(m2, x + 73 - m2.shape[1] // 2, 62, RUST if name == "RUST" else FRESH)
+            m2 = letters(name, "metal", 30); p.stamp(m2, x + 73 - m2.shape[1] // 2 + 1, 63, VOID); p.stamp(m2, x + 73 - m2.shape[1] // 2, 62, ASH if name == "BEFORE" else FRESH)
             p.text(x + 73 - len(n) * 12, 88, n, VOID, None, 3); p.text(x + 72 - len(n) * 12, 86, n, BONE, None, 3)
             p.text(x + 73 - 28, 132, "SECRETS", BONE)
         for fx, fy, w in fog:
@@ -243,7 +243,7 @@ def tomb():
                 a = (fx + k + W * t) % W
                 if BAYER[int(fy) % 4, int(a) % 4] > .45 + .5 * abs(k / w - .5): p.box(a, fy, 1, 2, SOOT)
         for x, who, c in ((40, "STILL IN MEMORY", HOT), (214, "GONE. ALL OF IT", GOLD)): p.text(x + 73 - len(who) * 4, 148, who, c, VOID)
-        p.box(0, 184, W, 16, VOID); p.mid(184, "MADE UP SECRETS LEFT AFTER A KILL", ASH)
+        p.box(0, 184, W, 16, VOID); p.mid(184, "WITHOUT AND WITH WRITING OVER IT", ASH)
         frame(p)
         out.append(p)
     save(out, "tomb.gif", 10)
@@ -337,7 +337,7 @@ def nfo():
     m = letters("SLAYER", "metal", 74)
     drips = Drips(m, rng, 12, 16)
     rows = [("RELEASE", "SECRETS SLAYER v" + version()), ("SUPPLIED BY", "CLOUDWERX LAB"), ("PLATFORM", "LINUX, MACOS"), ("FLAVORS", "RUST / BLOOD"),
-            ("SCAN", f"{SCAN['blood']:.1f} s FOR 3 GB"), ("NETWORK CODE", "NONE"), ("PROTECTION", "YOU, FROM YOU")]
+            ("SCAN", f"{SCAN['blood']:.2f} s FOR 3 GB"), ("NETWORK CODE", "NONE"), ("PROTECTION", "YOU, FROM YOU")]
     for f in range(F):
         t = f / F
         p = Pic(W, H, VOID)
@@ -360,8 +360,8 @@ def nfo():
 def skip():
     """Reading every letter, and jumping."""
     W, H = 400, 168
-    text = "it went fine, then I pasted hunter2-moth71 and we moved on"[:46]
-    word = "hunter2-moth71"
+    text = "it went fine, I pasted hunter2-moth71-owls ok"[:46]
+    word = "hunter2-moth71-owls"
     at = text.index(word)
     out, x0 = [], 16
     jumps, i = [], len(word) - 1

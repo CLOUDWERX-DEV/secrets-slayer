@@ -44,6 +44,11 @@ fn known_shapes() {
 }
 
 #[test]
+fn every_shape_can_be_read() {
+    assert!(Rules::new(&[]).unwrap().list.iter().all(|r| matches!(r.pattern, Pattern::None) || r.pattern.get().is_some()));
+}
+
+#[test]
 fn passwords_in_settings() {
     let p = format!("{}!q", mixed(9));
     only(&format!("DB_PASSWORD={p}\n"), &p, "assigned");
@@ -104,4 +109,138 @@ fn your_own_rules_count() {
     let f = r.find(b"see ACME-123456 now");
     assert_eq!((f[0].start, f[0].end, f[0].rule), (9, 15, "ticket"));
     assert!(Rules::new(&[CustomRule { name: "bad".into(), pattern: "(".into() }]).is_err());
+}
+
+/// Nonsense that's made of just the right pieces.
+struct Dice(u64);
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % n as u64) as usize
+    }
+    fn text(&mut self, pieces: &[&str], most: usize) -> String {
+        (0..self.below(most) + 1).map(|_| pieces[self.below(pieces.len())]).collect()
+    }
+}
+
+#[test]
+fn guessing_by_hand_finds_what_the_patterns_find() {
+    let pieces = [
+        "password",
+        "Passwd",
+        "passphrase",
+        "passcode",
+        "pwd",
+        "PWD",
+        "secret",
+        "api",
+        "key",
+        "access",
+        "private",
+        "token",
+        "tokens",
+        "credential",
+        "db",
+        "root",
+        "admin",
+        "user",
+        "smtp",
+        "sudo",
+        "redis",
+        "mysql",
+        "pg",
+        "vault",
+        "pass",
+        "pin",
+        "pw",
+        "code",
+        "_",
+        "-",
+        "_",
+        "-",
+        ".",
+        " ",
+        " ",
+        "  ",
+        "    ",
+        "\t",
+        "\n",
+        "\r",
+        "\u{b}",
+        "\\",
+        "\\\\",
+        "\"",
+        "\"",
+        "'",
+        "`",
+        ":",
+        ":",
+        "=",
+        "=",
+        ":=",
+        "=>",
+        "=:",
+        "->",
+        ">",
+        "--",
+        " --",
+        " -u ",
+        "-u",
+        "sshpass",
+        " -p ",
+        "@",
+        ",",
+        "is",
+        " is ",
+        " was ",
+        " are ",
+        "for",
+        " for the ",
+        " to ",
+        " on ",
+        " of ",
+        "now ",
+        "still ",
+        "a",
+        "x9",
+        "Hunter2",
+        "max",
+        "count",
+        "aaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1",
+        "(",
+        "{",
+        "é",
+        "ſ",
+        "\u{212a}",
+        "\u{a0}",
+        "\u{2003}",
+        "\u{85}",
+        "\u{3000}",
+        "日",
+        "--token=",
+        "--client-secret ",
+        "my_password",
+        "s",
+        "S",
+        "k",
+        "-U ",
+    ];
+    let mut dice = Dice(20261227);
+    for _ in 0..60_000 {
+        let t = dice.text(&pieces, 14);
+        assert_eq!(guess::differs(t.as_bytes()), None, "in {t:?}");
+    }
+}
+
+#[test]
+fn a_key_at_the_end_of_a_search_is_found_whole() {
+    let key = mixed(60);
+    let r = Rules::new(&[]).unwrap();
+    for far in 4000..4200 {
+        let text = format!("bearer {}bearer {key} and more", "w ".repeat(far / 2));
+        let hits = r.find(text.as_bytes());
+        assert_eq!(hits.iter().map(|h| &text[h.start..h.end]).collect::<Vec<_>>(), vec![key.as_str()], "{far} away");
+    }
 }

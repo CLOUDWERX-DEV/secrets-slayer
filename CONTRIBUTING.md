@@ -58,6 +58,8 @@ The Rust one in `src/` and the one in `blood/` both get released and are suppose
 | `src/scan/` | finding them |
 | `src/wipe/` | masking them |
 | `src/art/` | the blood, the fonts and the skull |
+| `src/teddy.rs` | looks for a lot of words at once |
+| `src/clean.rs` | writes over memory the program is done with |
 | `src/tui/` | the full screen version |
 | `src/demo.rs` | the pretend home |
 | `examples/shots.rs` | draws the pictures in the README |
@@ -82,6 +84,6 @@ Then the tests check the rest. For the Blood version that's `blood/places.blood`
 * Nothing gets written before it's checked that the record survives it.
 * A secret is never printed, logged, saved or put in an error message.
 * No network. None.
-* Files stay under 600 lines. If it's getting bigger, split it. The C code in `blood/c/` is SQLite and zstd, that one doesn't count, and don't edit it.
+* Files stay under 600 lines. If it's getting bigger, split it. SQLite and zstd in `blood/c/` don't count, and don't edit those.
 
 By sending something in you agree it's under the [MIT license](LICENSE). And be nice to people.

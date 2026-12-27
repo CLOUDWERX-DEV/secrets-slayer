@@ -43,7 +43,7 @@ test "addresses without a login are left out and none with one" {
     let b = r.desk()
     let dice = slayer.gore.Dice.new(41)
     let pieces: Vec<str> = [
-        "http", "https", "postgres://app:", "redis://:Vb9wQz@db", "postgres", "x", "://", "://", "://", ":", ":", "@", "@", "/", " ", "\n", "\"", "app", "Zq7!kPw", "Tr0ub4dor", "db.local", "a@b",
+        "http", "https", "postgres://app:", "re_", "re_Ab3dE5fG_", "Ab3dE5fG", "_", "hJ9kL2mN4pQ6rS8tU3wX", "redis://:Vb9wQz@db", "postgres", "x", "://", "://", "://", ":", ":", "@", "@", "/", " ", "\n", "\"", "app", "Zq7!kPw", "Tr0ub4dor", "db.local", "a@b",
         "é", "\u{a0}", "\\", "<", "[::1]", "${std.text.repeat("k", 70)}", "${std.text.repeat("Ab3", 45)}", "${std.text.repeat("w ", 2100)}",
     ]
     let some: u64 = 0
@@ -56,32 +56,71 @@ test "addresses without a login are left out and none with one" {
     assert some > 100
 }
 
-test "the quick finders find the same words as the thorough one" {
+test "known values are found like the thorough way does" {
     let dice = slayer.gore.Dice.new(77)
-    let few: Vec<str> = ["a", "b", "ab", "ba", "abc", "x"]
-    let more: Vec<str> = ["a", "b", "ab", "ba", "abc", "x", "A", "B", "aB", " ", "xx"]
-    let jumps: u64 = 0
-    for _ in 0..3000u64 {
+    let letters: Vec<str> = ["a", "b", "x", "B"]
+    let more: Vec<str> = ["a", "b", "x", "B", " "]
+    let scratch = slayer.teddy.scratch()
+    let seen: u64 = 0
+    for round in 0..4000u64 {
+        // Short ones, long ones, and both.
+        let sizes: [(u64, u64); 4] = [(4, 5), (16, 9), (4, 20), (30, 20)]
+        let (least, extra) = sizes[round % 4]
         let words: Vec<Vec<u8>> = []
-        for _ in 0..(dice.roll() * 9.0).to_u64() + 1 { words.push(slayer.ascii.owned(std.bytes.of_str(nonsense(mut dice, few, 9)))) }
-        let text = std.bytes.of_str(nonsense(mut dice, more, 90))
-        for fold in [false, true] {
-            let a = ""
-            let b = ""
-            slayer.aho.Finder.new(words, fold).each(text) { m => a.push("${m.word} ${m.start} ${m.end},") }
-            slayer.flat.Flat.new(words, fold).each(text) { m => b.push("${m.word} ${m.start} ${m.end},") }
-            assert a == b
+        for _ in 0..(dice.roll() * 9.0).to_u64() + 1 {
+            let w = ""
+            for _ in 0..least + (dice.roll() * extra.to_f32()).to_u64() { w.push(letters[(dice.roll() * 4.0).to_u64()]) }
+            words.push(slayer.ascii.owned(std.bytes.of_str(w)))
         }
-        let .Some(s) = slayer.skip.Skipper.new(words) else { continue }
-        let f = slayer.aho.Finder.new(words, false)
+        // Some that are inside others.
+        for i in 0..words.len() {
+            let from = (dice.roll() * (words[i].len() - 3).to_f32()).to_u64()
+            words.push(slayer.ascii.owned(words[i].view_of()[from..]))
+        }
+        let text: Vec<u8> = []
+        while text.len() < 600 {
+            if dice.roll() < 0.3 {
+                for b in words[(dice.roll() * words.len().to_f32()).to_u64()] { text.push(b) }
+            } else {
+                for b in std.bytes.of_str(more[(dice.roll() * 5.0).to_u64()]) { text.push(b) }
+            }
+        }
+        let (mine, book) = (slayer.net.Net.new(words), slayer.aho.Finder.new(words, false))
         let from: u64 = 0
-        while f.next(text, from) is .Some(m) {
-            let n = s.next(text, from) ?? slayer.aho.Found { word: 9999, start: 0, end: 0 }
-            assert n.word == m.word && n.start == m.start && n.end == m.end
+        for m in mine.find(text, mut scratch) {
+            let n = book.next(text, from) ?? slayer.aho.Found { word: 0, start: 0, end: 0 }
+            assert n.start == m.start && n.end == m.end && slayer.ascii.same(words[n.word], words[m.word])
             from = m.end
-            jumps += 1
+            seen += 1
         }
-        assert s.next(text, from).is_none()
+        assert book.next(text, from).is_none()
     }
-    assert jumps > 300
+    assert seen > 5000
+}
+
+test "the keywords are found like the thorough way does, in the same order" {
+    let dice = slayer.gore.Dice.new(12)
+    let words: Vec<Vec<u8>> = []
+    for w in [
+        "pass", "password", "sword", "://", "re_", "word", "cio", " pw ", "asswo", "_token", "token", "-token", "ass", "re_x",
+    ] { words.push(slayer.ascii.owned(std.bytes.of_str(w))) }
+    let pieces: Vec<str> = [
+        "pass", "PASS", "word", "s", "://", "re_", "Re_", "x", " ", "pw", " pw ", "cio", "tok", "en", "_", "-", "\u{7f}", "@", "é", "zzzzzzzzzzzzzzzz",
+        "${std.text.repeat("long ", 200)}",
+    ]
+    let (mine, book) = (slayer.teddy.Teddy.new(words, false), slayer.aho.Finder.new(words, true))
+    let seen: u64 = 0
+    let scratch = slayer.teddy.scratch()
+    for _ in 0..20000u64 {
+        let text = std.bytes.of_str(nonsense(mut dice, pieces, 40))
+        let a = ""
+        let b = ""
+        mine.each(text, mut scratch) { m =>
+            a.push("${m.word} ${m.start} ${m.end},")
+            seen += 1
+        }
+        book.each(text) { m => b.push("${m.word} ${m.start} ${m.end},") }
+        assert a == b
+    }
+    assert seen > 10000
 }

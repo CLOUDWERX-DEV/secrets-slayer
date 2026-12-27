@@ -1,21 +1,24 @@
 //! Goes through the logs twice: once to find out what the secrets are, once to find every copy of each of them, also
 //! where nothing around it gives it away.
 
+mod net;
+mod skip;
 pub mod sqlite;
 pub mod text;
+mod work;
 
-use crate::apps::{KEYED, Kind, SIGNED, Source};
+use crate::apps::{KEYED, SIGNED, Source};
 use crate::escape::{canonical, spellings, word_edge_after, word_edge_before};
 use crate::json;
 use crate::rules::{Confidence, Hit, Rules, judge};
 use crate::secret::Secret;
-use aho_corasick::{AhoCorasick, MatchKind};
 use anyhow::Result;
-use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use net::Net;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use work::{Done, Lined, Task, What, over};
 
 pub const HUNTED: &str = "hunted";
 
@@ -141,82 +144,87 @@ impl Piece<'_> {
     }
 }
 
-fn each_piece(i: usize, s: &Source, logins: bool, p: &Progress, mut f: impl FnMut(Piece)) -> Result<Vec<String>> {
-    if p.cancel.load(Relaxed) {
-        return Ok(vec![]);
-    }
-    if s.kind == Kind::Sqlite {
-        let db = sqlite::open(&s.path, false)?;
-        return sqlite::cells(&db, |c| {
-            if logins || !(c.table.login || c.fixed) {
-                f(Piece { source: i, buf: c.bytes, base: 0, lines: 0, cell: Some(&c), cursed: if c.fixed { Some(KEYED) } else { s.cursed } });
-            }
+/// Reads what a task is about and calls `f` with each piece of it.
+fn each_piece<T>(t: &Task, logins: bool, p: &Progress, buf: &mut Vec<u8>, mut f: impl FnMut(Piece, &mut Vec<T>)) -> Result<Done<T>> {
+    let mut d = Done { items: vec![], lines: 0, trouble: vec![] };
+    let (source, own) = (t.source, t.from.cursed);
+    match t.what {
+        What::Cells { n, of } => {
+            let db = sqlite::open(&t.path, false)?;
+            d.trouble = sqlite::cells(&db, (n, of), |c| {
+                if logins || !(c.table.login || c.fixed) {
+                    let cursed = if c.fixed { Some(KEYED) } else { own };
+                    f(Piece { source, buf: c.bytes, base: 0, lines: 0, cell: Some(&c), cursed }, &mut d.items);
+                }
+                !p.cancel.load(Relaxed)
+            })?;
+        }
+        What::Packed => text::pieces(text::unpack(&t.path)?, |buf, base, lines| {
+            f(Piece { source, buf, base, lines, cell: None, cursed: own }, &mut d.items);
             !p.cancel.load(Relaxed)
-        });
-    }
-    text::pieces(text::open(&s.path, s.kind == Kind::Zstd)?, |buf, base, lines| {
-        f(Piece { source: i, buf, base, lines, cell: None, cursed: s.cursed });
-        !p.cancel.load(Relaxed)
-    })?;
-    Ok(vec![])
-}
-
-fn size(s: &Source) -> u64 {
-    s.path.metadata().map(|m| m.len()).unwrap_or(0)
-}
-
-/// Runs `f` over all sources at once, biggest first, and collects what it returns.
-fn over<T: Send>(
-    sources: &[Source],
-    p: &Progress,
-    trouble: &mut Vec<String>,
-    f: impl Fn(usize, &Source) -> Result<(Vec<T>, Vec<String>)> + Sync,
-) -> Vec<T> {
-    let mut order: Vec<usize> = (0..sources.len()).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(size(&sources[*i])));
-    let parts: Vec<_> = order
-        .into_par_iter()
-        .with_max_len(1)
-        .map(|i| {
-            let r = f(i, &sources[i]);
-            p.done.fetch_add(size(&sources[i]), Relaxed);
-            (i, r)
-        })
-        .collect();
-    let mut out = Vec::new();
-    for (i, r) in parts {
-        let path = sources[i].path.display();
-        match r {
-            Ok((v, t)) => {
-                out.extend(v);
-                trouble.extend(t.into_iter().map(|t| format!("{path}: {t}")));
+        })?,
+        What::Piece { n, of } | What::Raw { n, of } => {
+            let (part, base) = text::piece(&t.path, n, of, buf)?;
+            let buf = &buf[part];
+            f(Piece { source, buf, base, lines: 0, cell: None, cursed: own }, &mut d.items);
+            if n + 1 < of {
+                d.lines = memchr::memchr_iter(b'\n', buf).count();
             }
-            Err(e) => trouble.push(format!("{path}: {e:#}")),
         }
     }
-    out
+    Ok(d)
+}
+
+impl Lined for Raw {
+    fn after(&mut self, lines: usize) {
+        self.place.after(lines);
+    }
+}
+
+impl Lined for Place {
+    fn after(&mut self, lines: usize) {
+        if matches!(self.at, At::File { .. }) {
+            self.line += lines;
+        }
+    }
+}
+
+/// What the second time through says about a value.
+enum Copy {
+    At(Place),
+    /// It's in a row, wherever that is.
+    InRow,
+    /// It's somewhere in the file of a database.
+    InFile,
+}
+
+impl Lined for (usize, Copy) {
+    fn after(&mut self, lines: usize) {
+        if let Copy::At(p) = &mut self.1 {
+            p.after(lines);
+        }
+    }
 }
 
 /// Looks for anything that looks like a secret, and for every copy of it. `known` are values the person gave.
 pub fn scan(sources: Vec<Source>, rules: Option<&Rules>, known: &[Secret], p: &Progress) -> Report {
     let began = Instant::now();
-    let bytes: u64 = sources.iter().map(size).sum();
+    let bytes: u64 = sources.iter().map(|s| s.size).sum();
     p.total.store(bytes * if rules.is_some() { 2 } else { 1 }, Relaxed);
     let mut trouble = Vec::new();
     let mut raws: Vec<Raw> = Vec::new();
     if let Some(rules) = rules {
-        raws = over(&sources, p, &mut trouble, |i, s| {
-            let mut out = Vec::new();
-            let t = each_piece(i, s, false, p, |piece| {
+        let found = over(&sources, false, p, &mut trouble, |t, buf| {
+            each_piece(t, false, p, buf, |piece, out| {
                 for Hit { start, end, rule, confidence } in rules.find(piece.buf) {
                     if let Some((place, escaped)) = piece.place(start, end - start) {
                         out.push(Raw { secret: Secret::new(&canonical(&piece.buf[start..end], escaped)), rule, confidence, place });
                         p.found.fetch_add(1, Relaxed);
                     }
                 }
-            })?;
-            Ok((out, t))
+            })
         });
+        raws = found.into_iter().map(|x| x.1).collect();
     }
     let mut findings = gather(raws, rules, known);
     findings.iter_mut().for_each(|f| tidy(&mut f.places));
@@ -297,45 +305,49 @@ fn copies(sources: &[Source], findings: &mut [Finding], p: &Progress, trouble: &
     if words.is_empty() {
         return;
     }
-    let Ok(ac) = AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(&words) else { return };
+    let Some(net) = Net::new(&words) else { return };
     // A short word also has to stand on its own.
     let fits = |buf: &[u8], start: usize, end: usize| {
         end - start >= 12
             || (!buf[start].is_ascii_alphanumeric() || word_edge_before(buf, start))
                 && (!buf[end - 1].is_ascii_alphanumeric() || word_edge_after(buf, end))
     };
-    let found = over(sources, p, trouble, |i, s| {
-        let mut out: Vec<(usize, Place)> = Vec::new();
-        let mut counted: HashSet<usize> = HashSet::new();
-        each_piece(i, s, true, p, |piece| {
-            for m in ac.find_iter(piece.buf) {
-                let who = owner[m.pattern().as_usize()];
-                counted.insert(who);
-                if piece.cell.is_some_and(|c| c.table.login) || !fits(piece.buf, m.start(), m.end()) {
+    let found = over(sources, true, p, trouble, |t, buf| {
+        let raw = matches!(t.what, What::Raw { .. });
+        // Whose value was seen in this task already, to say it only once.
+        let mut seen: HashSet<usize> = HashSet::new();
+        each_piece(t, true, p, buf, |piece, out| {
+            for m in net.find(piece.buf) {
+                let who = owner[m.word];
+                if raw {
+                    if fits(piece.buf, m.start, m.end) && seen.insert(who) {
+                        out.push((who, Copy::InFile));
+                    }
                     continue;
                 }
-                if let Some((place, _)) = piece.place(m.start(), m.len()) {
-                    out.push((who, place));
+                if piece.cell.is_some() && seen.insert(who) {
+                    out.push((who, Copy::InRow));
+                }
+                if piece.cell.is_some_and(|c| c.table.login) || !fits(piece.buf, m.start, m.end) {
+                    continue;
+                }
+                if let Some((place, _)) = piece.place(m.start, m.end - m.start) {
+                    out.push((who, Copy::At(place)));
                 }
             }
-        })?;
-        if s.kind == Kind::Sqlite {
-            let wal = s.path.with_file_name(format!("{}-wal", s.path.file_name().unwrap_or_default().to_string_lossy()));
-            let mut left: HashSet<usize> = HashSet::new();
-            for file in [s.path.clone(), wal].iter().filter(|f| f.exists()) {
-                text::pieces(text::open(file, false)?, |buf, _, _| {
-                    left.extend(ac.find_iter(buf).filter(|m| fits(buf, m.start(), m.end())).map(|m| owner[m.pattern().as_usize()]));
-                    !p.cancel.load(Relaxed)
-                })?;
-            }
-            for who in left.difference(&counted) {
-                out.push((*who, Place { source: i, at: At::Ghost, line: 0, len: 0, cursed: s.cursed }));
-            }
-        }
-        Ok((out, vec![]))
+        })
     });
-    for (who, place) in found {
-        findings[who].places.push(place);
+    // What's in the file of a database but in none of its rows was left behind.
+    let (mut in_rows, mut in_files) = (HashSet::new(), BTreeSet::new());
+    for (source, (who, copy)) in found {
+        match copy {
+            Copy::At(place) => findings[who].places.push(place),
+            Copy::InRow => _ = in_rows.insert((source, who)),
+            Copy::InFile => _ = in_files.insert((source, who)),
+        }
+    }
+    for (source, who) in in_files.into_iter().filter(|x| !in_rows.contains(x)) {
+        findings[who].places.push(Place { source, at: At::Ghost, line: 0, len: 0, cursed: sources[source].cursed });
     }
     for f in findings.iter_mut() {
         tidy(&mut f.places);

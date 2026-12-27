@@ -1,7 +1,7 @@
 /// Hunts down passwords, API keys and tokens in AI coding chat logs and X's them out.
 namespace slayer
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 priv fn run(a: slayer.args.Asked) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.Poll, std.tasks.Tasks,

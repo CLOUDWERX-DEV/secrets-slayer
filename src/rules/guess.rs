@@ -1,7 +1,7 @@
 //! Secrets without a shape of their own, found by the words around them: `password = "…"`, `--password …`, and the
 //! way people really hand them over in a chat: "the pass is …".
 
-use super::{Confidence, Hit, judge};
+use super::{Confidence, Hit, judge, quick};
 use regex::bytes::Regex;
 use std::sync::LazyLock;
 
@@ -51,40 +51,23 @@ static SPEECH: LazyLock<Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 
-/// Names that hold something about a secret instead of the secret: `max_tokens`, `password_hash`, `token_count`.
-fn about_a_secret(name: &[u8]) -> bool {
-    let n = String::from_utf8_lossy(name).to_ascii_lowercase();
-    let n = n.trim_matches(['_', '-', '.']);
-    n.ends_with("tokens")
-        || [
-            "count", "hash", "digest", "path", "file", "name", "url", "uri", "id", "type", "length", "len", "hint", "label", "field", "env", "var",
-            "limit", "usage", "budget", "prompt", "policy", "strength", "expires", "expiry", "at", "ttl", "manager", "required", "enabled", "mode",
-            "store",
-        ]
-        .iter()
-        .any(|e| {
-            n.ends_with(&format!("_{e}"))
-                || n.ends_with(&format!("credential{e}"))
-                || n.ends_with(&format!("secret{e}"))
-                || n.ends_with(&format!("-{e}"))
-                || n.ends_with(&format!("token{e}"))
-                || n.ends_with(&format!("password{e}"))
-        })
-        || [
-            "public",
-            "tokeniz",
-            "element",
-            "page_token",
-            "next_token",
-            "cancellation",
-            "special_token",
-            "eos_token",
-            "bos_token",
-            "pad_token",
-            "per_token",
-        ]
-        .iter()
-        .any(|x| n.contains(x))
+/// Endings of names that hold something about a secret instead of the secret, when one of `HEADS` is in front of them.
+const ABOUT: [&str; 32] = [
+    "count", "hash", "digest", "path", "file", "name", "url", "uri", "id", "type", "length", "len", "hint", "label", "field", "env", "var", "limit",
+    "usage", "budget", "prompt", "policy", "strength", "expires", "expiry", "at", "ttl", "manager", "required", "enabled", "mode", "store",
+];
+const HEADS: [&str; 6] = ["_", "credential", "secret", "-", "token", "password"];
+const NOT_SECRET: [&str; 11] =
+    ["public", "tokeniz", "element", "page_token", "next_token", "cancellation", "special_token", "eos_token", "bos_token", "pad_token", "per_token"];
+
+/// `max_tokens`, `password_hash`, `token_count`. The name has to be lowercase.
+fn about_a_secret(low: &[u8]) -> bool {
+    let edge = |b: &u8| matches!(b, b'_' | b'-' | b'.');
+    let from = low.iter().position(|b| !edge(b)).unwrap_or(low.len());
+    let to = low.iter().rposition(|b| !edge(b)).map_or(from, |i| i + 1);
+    let n = &low[from..to];
+    let about = |e: &str| n.strip_suffix(e.as_bytes()).is_some_and(|rest| HEADS.iter().any(|h| rest.ends_with(h.as_bytes())));
+    n.ends_with(b"tokens") || ABOUT.iter().any(|e| about(e)) || NOT_SECRET.iter().any(|x| n.windows(x.len()).any(|w| w == x.as_bytes()))
 }
 
 /// The end of a quoted value: up to the same quote, minus the backslashes that belong to it.
@@ -120,8 +103,11 @@ fn bare_end(buf: &[u8], from: usize) -> usize {
     i
 }
 
+/// Anything shorter isn't taken for a secret.
+const SHORTEST: usize = 6;
+
 fn grade(v: &[u8], quoted: bool, passwordish: bool) -> Option<Confidence> {
-    if v.len() < 6 || judge::is_stand_in(v) || judge::is_code(v) {
+    if v.len() < SHORTEST || judge::is_stand_in(v) || judge::is_code(v) {
         return None;
     }
     let m = judge::Mix::of(v);
@@ -139,30 +125,45 @@ fn grade(v: &[u8], quoted: bool, passwordish: bool) -> Option<Confidence> {
 
 /// `name = value`, in any config, shell or JSON spelling.
 fn assigned(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
-    for c in ASSIGN.captures_iter(&buf[lo..hi]) {
-        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else { continue };
-        if about_a_secret(name.as_bytes()) {
-            continue;
-        }
-        let start = lo + all.end();
-        let quote = c.get(3).map(|q| q.as_bytes());
-        let end = match quote {
-            Some(q) => match quoted_end(buf, start, q) {
-                Some(e) => e,
-                None => continue,
-            },
-            None => bare_end(buf, start),
+    let mut found = Vec::new();
+    if !quick::settings(buf, lo, hi, &mut found) {
+        found = by_pattern(buf, lo, hi);
+    }
+    for s in found {
+        let quote = &buf[s.quote..s.end];
+        let end = if quote.is_empty() {
+            bare_end(buf, s.end)
+        } else {
+            let Some(e) = quoted_end(buf, s.end, quote) else { continue };
+            e
         };
         // A bare name with a call or an index after it is code.
-        if quote.is_none() && matches!(buf.get(end), Some(b'(' | b'[')) {
+        if quote.is_empty() && matches!(buf.get(end), Some(b'(' | b'[')) {
             continue;
         }
-        let low = String::from_utf8_lossy(name.as_bytes()).to_ascii_lowercase();
-        let passwordish = low.contains("pass") || low.contains("pwd");
-        if let Some(confidence) = grade(&buf[start..end], quote.is_some(), passwordish) {
-            hits.push(Hit { start, end, rule: ASSIGNED, confidence });
+        // Most values are numbers or words, and that's quicker to see than what the name means.
+        if end - s.end < SHORTEST {
+            continue;
+        }
+        let low = buf[s.lo..s.hi].to_ascii_lowercase();
+        if about_a_secret(&low) {
+            continue;
+        }
+        let passwordish = low.windows(4).any(|w| w == b"pass") || low.windows(3).any(|w| w == b"pwd");
+        if let Some(confidence) = grade(&buf[s.end..end], !quote.is_empty(), passwordish) {
+            hits.push(Hit { start: s.end, end, rule: ASSIGNED, confidence });
         }
     }
+}
+
+/// The same settings by the book.
+fn by_pattern(buf: &[u8], lo: usize, hi: usize) -> Vec<quick::Setting> {
+    let found = ASSIGN.captures_iter(&buf[lo..hi]).filter_map(|c| {
+        let (all, name) = (c.get(0)?, c.get(1)?);
+        let end = lo + all.end();
+        Some(quick::Setting { lo: lo + name.start(), hi: lo + name.end(), quote: c.get(3).map_or(end, |q| lo + q.start()), end })
+    });
+    found.collect()
 }
 
 fn flagged(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
@@ -239,6 +240,28 @@ fn phrase_end(buf: &[u8], start: usize) -> usize {
 /// Tries every guess on the text around a keyword.
 pub fn around(buf: &[u8], lo: usize, hi: usize, hits: &mut Vec<Hit>) {
     assigned(buf, lo, hi, hits);
-    flagged(buf, lo, hi, hits);
-    spoken(buf, lo, hi, hits);
+    let odd = quick::has_odd_letter(&buf[lo..hi]);
+    if odd || quick::may_have_flag(&buf[lo..hi]) {
+        flagged(buf, lo, hi, hits);
+    }
+    if odd || quick::may_be_told(&buf[lo..hi]) {
+        spoken(buf, lo, hi, hits);
+    }
+}
+
+/// Holds the quick way next to the patterns. Says what's different.
+#[cfg(test)]
+pub fn differs(buf: &[u8]) -> Option<String> {
+    let mut found = Vec::new();
+    if quick::settings(buf, 0, buf.len(), &mut found) {
+        let book = by_pattern(buf, 0, buf.len());
+        if found != book {
+            return Some(format!("settings {found:?} and {book:?}"));
+        }
+    }
+    let odd = quick::has_odd_letter(buf);
+    if !odd && !quick::may_have_flag(buf) && FLAG.is_match(buf) {
+        return Some("flag".into());
+    }
+    (!odd && !quick::may_be_told(buf) && SPEECH.is_match(buf)).then(|| "speech".into())
 }
