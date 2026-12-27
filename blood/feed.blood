@@ -4,6 +4,9 @@ namespace slayer.feed
 /// Small enough for the processor's cache, and so that a big log gets spread over all cores.
 pub const PIECE: u64 = 1048576
 
+/// How much more is read at first to get to the end of the last line.
+priv const STEP: u64 = 32768
+
 /// A private key can run over many lines, and may not be cut in half. If one is open at the start of the line at `at`, this
 /// is where it began. It only looks at the last bit of text, so that both sides of a cut come to the same answer.
 priv fn before_key(buf: [u8], at: u64) -> u64 {
@@ -16,7 +19,7 @@ priv fn before_key(buf: [u8], at: u64) -> u64 {
 }
 
 /// How many pieces a file of this size has.
-pub fn count(size: u64) -> u64 { slayer.ascii.max(size / PIECE, 1) }
+pub fn count(size: u64) -> u64 { slayer.ascii.max((size + PIECE - 1) / PIECE, 1) }
 
 priv fn read_at(fd: std.os.Fd, at: u64, want: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { slayer.Fault } {
     let got: u64 = 0
@@ -61,9 +64,10 @@ pub fn piece(path: str, n: u64, of: u64, mut buf: std.bytes.Bytes) -> (u64, u64,
         start = before_key(buf.view_of(), line)
     }
     let end = buf.len()
+    let step = STEP
     while !last && buf.len() >= stop {
         let had = buf.len()
-        let got = read_at(fd, at, PIECE, mut buf)?
+        let got = read_at(fd, at, step, mut buf)?
         at += got
         end = buf.len()
         if got == 0 { break }
@@ -71,6 +75,7 @@ pub fn piece(path: str, n: u64, of: u64, mut buf: std.bytes.Bytes) -> (u64, u64,
             end = before_key(buf.view_of(), line)
             break
         }
+        step *= 2
     }
     (start, slayer.ascii.max(start, end), base + start)
 }

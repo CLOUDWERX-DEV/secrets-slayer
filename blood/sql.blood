@@ -88,7 +88,10 @@ pub fn Db.open(path: str, mode: Mode) -> Db needs { Lib } fails { slayer.Fault }
         fail f
     }
     let _ = Lib.busy(db, 4000)
-    Db { at: db }
+    let d = Db { at: db }
+    // Everything is read once from front to back, so there's no use in keeping much of it.
+    d.script("PRAGMA cache_size = -256") ?? ()
+    d
 }
 
 pub fn Db.close(move d: Db) needs { Lib } {

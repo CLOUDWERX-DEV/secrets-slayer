@@ -2,11 +2,11 @@
 
 use super::{Progress, text};
 use crate::apps::{Kind, Source};
+use crate::clean::MAPPED;
 use anyhow::Result;
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use zeroize::Zeroize;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum What {
@@ -43,8 +43,8 @@ pub trait Lined {
 
 /// Databases bigger than this are read in parts of about this size.
 const BIG: u64 = 16 << 20;
-/// Buffers that got bigger than this aren't kept for the next piece.
-const KEEP: usize = 4 * text::PIECE;
+/// How much room everyone gets for reading.
+const ROOM: usize = if MAPPED == usize::MAX { 2 * text::PIECE } else { MAPPED };
 
 fn len(path: &Path) -> u64 {
     path.metadata().map(|m| m.len()).unwrap_or(0)
@@ -95,18 +95,19 @@ pub fn over<T: Send + Lined>(
     turns.sort_by_key(|i| Reverse(if matches!(tasks[*i].what, What::Cells { .. } | What::Packed) { tasks[*i].size } else { 0 }));
     let next = AtomicUsize::new(0);
     let done = rayon::broadcast(|_| {
-        let (mut mine, mut buf) = (Vec::new(), Vec::new());
+        // The system only hands out memory once something is written to it. So this costs nothing until there's a very long
+        // line, and it never has to grow and leave a hole behind.
+        // The small one has to come first: glibc keeps the first thing a thread asks for with the thread's other memory.
+        let (mut mine, mut buf) = (Vec::with_capacity(64), Vec::new());
+        // Not getting it isn't bad, then it grows when it has to.
+        let _ = buf.try_reserve_exact(ROOM);
         while let Some(i) = turns.get(next.fetch_add(1, Relaxed)) {
             if p.cancel.load(Relaxed) {
                 break;
             }
             mine.push((*i, f(&tasks[*i], &mut buf)));
             p.done.fetch_add(tasks[*i].size, Relaxed);
-            if buf.capacity() > KEEP {
-                buf = Vec::new();
-            }
         }
-        buf.zeroize();
         mine
     });
     let mut done: Vec<_> = done.into_iter().flatten().collect();

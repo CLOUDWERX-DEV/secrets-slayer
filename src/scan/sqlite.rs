@@ -45,6 +45,8 @@ pub fn open(path: &Path, write: bool) -> Result<Connection> {
     let flags = if write { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
     let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     db.busy_timeout(Duration::from_secs(4))?;
+    // Everything is read once from front to back, so there's no use in keeping much of it.
+    db.execute_batch("PRAGMA cache_size = -256")?;
     Ok(db)
 }
 

@@ -2,16 +2,18 @@
 namespace slayer.clean
 
 pub shareable extern service Memory {
-    fn wipe_sqlite() -> i32 = "slayer_wipe_sqlite"
+    fn wipe() -> i32 = "slayer_wipe_memory"
 }
 
-priv const SWITCH: str = "BLOOD_RT_SCRUB"
+/// Blood keeps small pieces of memory for itself instead of giving them back. On Linux this makes it use the system's
+/// memory directly, where `c/wipe.c` writes over it. Elsewhere Blood does the writing.
+priv fn switch_name() -> str { if std.os.target() is .Linux { "BLOOD_RT_NOCACHE" } else { "BLOOD_RT_SCRUB" } }
 
 /// The environment for programs that are started from here. They don't need to know about the switch.
 pub fn environment() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     for v in std.sys.Env.vars() {
-        if v.0 != SWITCH { out.push("${v.0}=${v.1}") }
+        if v.0 != switch_name() { out.push("${v.0}=${v.1}") }
     }
     out
 }
@@ -19,14 +21,13 @@ pub fn environment() -> Vec<str> needs { std.sys.Env } {
 /// Turns it on. Blood only looks at its switch when a program starts, so the first time this starts the program over, with
 /// the same arguments. When that doesn't work it goes on without.
 pub fn start() needs { std.sys.Env, std.sys.Process, std.sys.ProcSys, Memory } {
-    if std.sys.Env.var(SWITCH).is_none() {
+    if std.sys.Env.var(switch_name()).is_none() {
         let path = std.sys.Process.self_path() ?? return
         let args: Vec<str> = [std.sys.Env.arg(0) ?? path.clone()]
         for a in std.os.args() { args.push(a.clone()) }
-        let env = std.sys.Env.snapshot().set(SWITCH, "1") ?? return
+        let env = std.sys.Env.snapshot().set(switch_name(), "1") ?? return
         std.sys.exec_replace(path, args, env) ?? ()
         return
     }
-    // SQLite gets its memory from the system, so it needs its own way.
-    let _ = Memory.wipe_sqlite()
+    let _ = Memory.wipe()
 }

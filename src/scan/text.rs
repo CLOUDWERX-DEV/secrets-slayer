@@ -10,6 +10,9 @@ use std::path::Path;
 
 /// Small enough for the processor's cache, and so that a big log gets spread over all cores.
 pub const PIECE: usize = 1 << 20;
+/// How much more is read at first to get to the end of the last line.
+const STEP: usize = 32 << 10;
+
 /// A private key can run over many lines, and may not be cut in half. If one is open at the start of the line at `at`, this
 /// is where it began. It only looks at the last bit of text, so that both sides of a cut come to the same answer.
 fn before_key(buf: &[u8], at: usize) -> usize {
@@ -22,7 +25,7 @@ fn before_key(buf: &[u8], at: usize) -> usize {
 
 /// How many pieces a file of this size has.
 pub fn count(size: u64) -> u64 {
-    (size / PIECE as u64).max(1)
+    size.div_ceil(PIECE as u64).max(1)
 }
 
 /// Reads one piece of a file into `buf`: the lines that start in it, however long they are. Returns which part of `buf`
@@ -36,25 +39,27 @@ pub fn piece(path: &Path, n: u64, of: u64, buf: &mut Vec<u8>) -> Result<(Range<u
         file.seek(SeekFrom::Start(base))?;
     }
     buf.clear();
-    buf.reserve(PIECE + 2 * REACH);
+    buf.reserve(PIECE + 2 * REACH + 2 * STEP);
     let own = (from - base) as usize;
     let want = if last { u64::MAX } else { (own + PIECE - 1) as u64 };
     (&file).take(want).read_to_end(buf)?;
     let line = |buf: &[u8], at: usize| buf.get(at..).and_then(|b| memchr(b'\n', b)).map(|i| at + i + 1);
     let start = if n == 0 { Some(0) } else { line(buf, own - 1).map(|at| before_key(buf, at)) };
     let Some(start) = start else { return Ok((0..0, from)) };
+    let mut step = STEP;
     let end = loop {
         let at = own + PIECE - 1;
         if last || buf.len() < at {
             break buf.len();
         }
         let had = buf.len();
-        if (&file).take(PIECE as u64).read_to_end(buf)? == 0 {
+        if (&file).take(step as u64).read_to_end(buf)? == 0 {
             break buf.len();
         }
         if let Some(i) = line(buf, had) {
             break before_key(buf, i);
         }
+        step *= 2;
     };
     Ok((start..end.max(start), base + start as u64))
 }

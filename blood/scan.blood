@@ -223,13 +223,13 @@ pub fn scan(
     if rules is .Some(r) {
         let queue = slayer.work.Queue.new(sources, false)
         let all = std.tasks.par_map_dynamic(slayer.work.workers().view_of(), 1, { _ =>
-            let mine: Vec<(u64, slayer.work.Done<Raw>)> = []
+            let mine: Vec<(u64, slayer.work.Done<Raw>)> = Vec.with_capacity(64)
             let desk = r.desk()
-            let buf = std.bytes.Bytes.new()
+            let buf = slayer.work.room()
             while queue.take(p) is .Some(i) {
                 let t: view slayer.work.Task = queue.tasks[i]
                 mine.push((i, guesses(t, sources[t.source], r, p, mut desk, mut buf)))
-                queue.finished(i, p, mut buf)
+                queue.finished(i, p)
             }
             mine
         })
@@ -329,12 +329,12 @@ priv fn copies(
     let net = Net { quick, finder, owner, findings: findings.len() }
     let queue = slayer.work.Queue.new(sources, true)
     let all = std.tasks.par_map_dynamic(slayer.work.workers().view_of(), 1, { _ =>
-        let mine: Vec<(u64, slayer.work.Done<Copy>)> = []
-        let buf = std.bytes.Bytes.new()
+        let mine: Vec<(u64, slayer.work.Done<Copy>)> = Vec.with_capacity(64)
+        let buf = slayer.work.room()
         while queue.take(p) is .Some(i) {
             let t: view slayer.work.Task = queue.tasks[i]
             mine.push((i, copies_in(t, sources[t.source], net, p, mut buf)))
-            queue.finished(i, p, mut buf)
+            queue.finished(i, p)
         }
         mine
     })

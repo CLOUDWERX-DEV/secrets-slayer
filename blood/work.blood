@@ -25,8 +25,9 @@ pub struct Done<T> {
 
 /// Databases bigger than this are read in parts of about this size.
 priv const BIG: u64 = 16777216
-/// Buffers that got bigger than this aren't kept for the next piece.
-priv const KEEP: u64 = 4194304
+/// How much room every worker gets for reading. The system only hands out memory once something is written to it, so this
+/// costs nothing until there's a very long line, and it never has to grow and leave a hole behind.
+priv const ROOM: u64 = 34603008
 
 priv fn size(path: str) -> u64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
@@ -104,10 +105,11 @@ pub fn Queue.take(q: Queue, p: slayer.Progress) -> Option<u64> {
 }
 
 /// Call this after a task.
-pub fn Queue.finished(q: Queue, i: u64, p: slayer.Progress, mut buf: std.bytes.Bytes) {
-    let _ = p.done.fetch_add(q.tasks[i].size, .Relaxed)
-    if buf.cap() > KEEP { buf = std.bytes.Bytes.new() }
-}
+pub fn Queue.finished(q: Queue, i: u64, p: slayer.Progress) { let _ = p.done.fetch_add(q.tasks[i].size, .Relaxed) }
+
+/// Something to read into, for one worker. Ask for something small before this: when a big thing is the first a thread asks for,
+/// glibc keeps it with the thread's other memory, and then all of it is taken.
+pub fn room() -> std.bytes.Bytes { std.bytes.Bytes.with_capacity(ROOM) }
 
 /// Everything all workers found, source by source. `after` tells an item how many lines there were before it.
 pub fn Queue.collect<T>(q: Queue, move all: Vec<Vec<(u64, Done<T>)>>, mut trouble: Vec<str>, after: (mut T, u64) -> () from { after }) -> Vec<(u64, T)> {

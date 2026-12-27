@@ -4,7 +4,7 @@ Package {
     entry: "slayer.main"
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "toml", source: .Blood }]
     ffi: Ffi {
-        symbols: ["sqlite3_*", "ZSTD_*", "memcpy", "strlen", "sinf", "cosf", "chmod", "slayer_wipe_sqlite"]
+        symbols: ["sqlite3_*", "ZSTD_*", "memcpy", "strlen", "sinf", "cosf", "chmod", "slayer_wipe_memory"]
         common: Link {
             c_sources: [
                 "c/sqlite3.c",

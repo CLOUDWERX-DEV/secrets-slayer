@@ -7,6 +7,11 @@ use std::ffi::{c_int, c_void};
 
 struct Wiping;
 
+/// From here on glibc asks the system for every piece of memory, and gives it straight back.
+const BIG: usize = 256 << 10;
+/// It always did that with anything this big, also when nobody told it to. So there's no need to write over it.
+pub const MAPPED: usize = if cfg!(all(target_os = "linux", target_env = "gnu")) { 33 << 20 } else { usize::MAX };
+
 // SAFETY: everything is handed on to the system as it is. Memory is only written to while it's still ours.
 unsafe impl GlobalAlloc for Wiping {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
@@ -19,9 +24,11 @@ unsafe impl GlobalAlloc for Wiping {
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         unsafe {
-            p.write_bytes(0, l.size());
-            // Without this the compiler may leave the writing out, because nobody reads it.
-            std::hint::black_box(p);
+            if l.size() < MAPPED {
+                p.write_bytes(0, l.size());
+                // Without this the compiler may leave the writing out, because nobody reads it.
+                std::hint::black_box(p);
+            }
             System.dealloc(p, l)
         }
     }
@@ -77,8 +84,28 @@ unsafe extern "C" fn begin(_: *mut c_void) -> c_int {
 }
 unsafe extern "C" fn end(_: *mut c_void) {}
 
+/// Every time something big is let go of, glibc starts to keep even bigger things for later. With a thread for every core that
+/// adds up to a lot. This makes it stay with one size, and big things always go back to the system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn stay_small() {
+    unsafe extern "C" {
+        fn mallopt(what: c_int, value: c_int) -> c_int;
+    }
+    const TRIM_THRESHOLD: c_int = -1;
+    const MMAP_THRESHOLD: c_int = -3;
+    // SAFETY: these only set numbers inside the allocator.
+    unsafe {
+        mallopt(TRIM_THRESHOLD, 64 << 20);
+        mallopt(MMAP_THRESHOLD, BIG as c_int);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn stay_small() {}
+
 /// Gives SQLite the same memory. This has to come before anything opens a database.
 pub fn start() {
+    stay_small();
     let methods = ffi::sqlite3_mem_methods {
         xMalloc: Some(get),
         xFree: Some(free),
