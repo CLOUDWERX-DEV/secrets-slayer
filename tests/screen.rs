@@ -3,6 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use slayer::art::blood::Blood;
 use slayer::config::Config;
 use slayer::demo;
 use slayer::tui::draw::{Hits, draw};
@@ -23,6 +24,8 @@ impl Screen {
         demo::build(home.path()).unwrap();
         let mut cfg = Config::demo(home.path());
         cfg.motion = false;
+        // Drops land anywhere, also on the words a test looks for.
+        cfg.gore = 0;
         let mut x = Screen { s: State::new(cfg).unwrap(), hits: Hits::default(), area: Rect::new(0, 0, w, h), home };
         x.wait();
         x.key(KeyCode::Esc);
@@ -133,6 +136,8 @@ fn any_size_and_any_key_is_fine() {
     let mut roll = 7u32;
     for (w, h) in [(1, 1), (20, 5), (44, 12), (50, 16), (62, 20), (80, 24), (84, 28), (100, 30), (132, 40), (300, 90)] {
         let mut x = Screen::new(w, h);
+        x.s.cfg.gore = 3;
+        x.s.blood = Blood::new(3, 7);
         for _ in 0..150 {
             roll = roll.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let c = keys[(roll >> 16) as usize % keys.len()];
