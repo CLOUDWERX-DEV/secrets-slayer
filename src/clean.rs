@@ -7,9 +7,7 @@ use std::ffi::{c_int, c_void};
 
 struct Wiping;
 
-/// From here on glibc asks the system for every piece of memory, and gives it straight back.
-const BIG: usize = 256 << 10;
-/// It always did that with anything this big, also when nobody told it to. So there's no need to write over it.
+/// Anything this big glibc gets from the system and gives straight back, so there's no need to write over it.
 pub const MAPPED: usize = if cfg!(all(target_os = "linux", target_env = "gnu")) { 33 << 20 } else { usize::MAX };
 
 // SAFETY: everything is handed on to the system as it is. Memory is only written to while it's still ours.
@@ -93,10 +91,12 @@ fn stay_small() {
     }
     const TRIM_THRESHOLD: c_int = -1;
     const MMAP_THRESHOLD: c_int = -3;
+    /// From here on it asks the system for every piece of memory.
+    const BIG: c_int = 256 << 10;
     // SAFETY: these only set numbers inside the allocator.
     unsafe {
         mallopt(TRIM_THRESHOLD, 64 << 20);
-        mallopt(MMAP_THRESHOLD, BIG as c_int);
+        mallopt(MMAP_THRESHOLD, BIG);
     }
 }
 
