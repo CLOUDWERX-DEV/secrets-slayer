@@ -49,4 +49,4 @@ After all that it searches the logs again for every value it killed.
 
 Just its [settings](SETTINGS.md). There's no log, no cache and no list of what it found. If you say something isn't a secret it remembers a salted fingerprint of it, never the value.
 
-Values are wiped from memory when it's done with them, as far as that's possible. The [Blood version](../blood/README.md) goes further and writes over everything it lets go of.
+Values are wiped from memory when it's done with them, and everything else it lets go of gets written over too. That's as far as a program can go: what the system itself keeps, like files it has cached, isn't up to it.

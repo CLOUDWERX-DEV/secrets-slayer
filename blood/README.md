@@ -33,21 +33,29 @@ The help texts and the shell completions (`help.blood` and `completions/`) are j
 
 ## What's different
 
-It started out slower than the Rust one. Now it's the other way around. Same 3 GB of logs, exactly the same finds, on my laptop (i9-14900HX, files already cached):
+Same 3 GB of logs, exactly the same finds, on my laptop (i9-14900HX, files already cached):
 
 | | Rust | Blood |
 | --- | --- | --- |
-| scan everything | 5.6 s | 1.4 s |
-| hunt one secret | 1.9 s | 0.5 s |
-| start up | 1.8 ms | 1.4 ms |
-| size of the program | 8.0 MB | 5.5 MB |
-| most memory it used | 637 MB | 757 MB |
+| Scan 3 GB | **0.59 s** | 0.67 s |
+| Hunt one secret | **0.24 s** | 0.26 s |
+| Start up | 0.9 ms | **0.7 ms** |
+| Size of the program | 6.4 MB | **5.7 MB** |
+| Zipped | **2.6 MB** | 2.8 MB |
+| Most memory | **198 MB** | 230 MB |
 
 `scripts/bench.py` measures all of that, try it on yours.
 
-To be fair to Rust: most of that speed comes from smarter matching and not from the language. The first version in here did it exactly like the Rust one and took 10.8 seconds. The tricks that made it fast (`quick.blood`, `flat.blood` and `skip.blood`) would work in Rust too.
+Both find things the same way. The first version in here asked a regex about everything and took 10.8 seconds. What makes it fast now:
 
-The memory is higher on purpose. This version writes over everything it lets go of, and when I looked through its memory after a kill in a pretend home on Linux, none of the tokens I searched for were left. Blood has a switch for that but only looks at it when a program starts, so `scan`, `slay`, `hunt` and the full screen version start themselves over once with it on. On a Mac that covers Blood's own memory but not what SQLite and zstd use.
+* `teddy.blood` looks for all keywords at once, 32 letters at a time.
+* `quick.blood` looks at what's around a keyword by hand, so the slow regexes only run when there's a reason to.
+* `net.blood` and `skip.blood` look for values that are known already. For long ones they jump over most of the text.
+* `work.blood` and `feed.blood` cut big logs into pieces of 1 MB, and every core takes the next one when it's done.
+
+Shortcuts like that are how you miss a password, so `tests/quick_tests.blood` holds each one next to the slow way.
+
+Everything it lets go of gets written over, and when I looked through its memory after a kill in a pretend home on Linux, none of the tokens I searched for were left. On Linux that's done in `c/wipe.c`, for Blood, SQLite and zstd together, and it needs a setting that Blood only looks at when a program starts. So `scan`, `slay`, `hunt` and the full screen version start themselves over once. On a Mac it's Blood's own switch for it plus SQLite's memory, zstd isn't covered there.
 
 Two small things aren't the same:
 

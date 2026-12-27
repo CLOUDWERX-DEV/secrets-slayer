@@ -82,6 +82,6 @@ Then the tests check the rest. For the Blood version that's `blood/places.blood`
 * Nothing gets written before it's checked that the record survives it.
 * A secret is never printed, logged, saved or put in an error message.
 * No network. None.
-* Files stay under 600 lines. If it's getting bigger, split it. The C code in `blood/c/` is SQLite and zstd, that one doesn't count, and don't edit it.
+* Files stay under 600 lines. If it's getting bigger, split it. SQLite and zstd in `blood/c/` don't count, and don't edit those.
 
 By sending something in you agree it's under the [MIT license](LICENSE). And be nice to people.

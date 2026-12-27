@@ -2,6 +2,16 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.3.0 (2026-12-27)
+
+Faster, smaller, and one bug that hid a token.
+
+* Scanning is a lot faster in both versions. 3 GB of logs take 0.59 s with the Rust one and 0.67 s with the Blood one, looking for one secret takes 0.24 s and 0.26 s.
+* Both need a lot less memory for that, 198 MB and 230 MB. It was over 600.
+* The Rust program is about a fifth smaller.
+* The Rust version writes over all memory it's done with now, like the Blood one already did.
+* Fixed: a bearer token could lose its end when it was at a certain place in a long line. Then the rest of it stayed in the log. If you've used an older version, scan again.
+
 ## 0.2.0 (2026-12-27)
 
 Pick your poison.

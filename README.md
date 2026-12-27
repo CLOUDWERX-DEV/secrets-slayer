@@ -24,7 +24,7 @@
 </p>
 
 <h3 align="center">
-  🩸 <a href="https://digitalfood.dev/post/secrets-slayer-rewritten-in-blood">READ THE STORY: I had the whole thing rewritten in Blood, and now it's 4 times as fast</a> 🩸
+  🩸 <a href="https://digitalfood.dev/post/secrets-slayer-rewritten-in-blood">READ THE STORY: I had the whole thing rewritten in Blood, and it scans 3 GB in under a second</a> 🩸
 </h3>
 
 ## Pick your poison
@@ -32,22 +32,24 @@
 There are two of them. Same commands, same screens, same results, and the files they wipe come out the same down to the byte. One is written in Rust, the other one in [Blood](https://github.com/anomalyco/blood), which is a really new language and yeah, the name fits.
 
 <p align="center">
-  <img src="assets/poison.gif" width="930" alt="Two bottles. Rust: 5.6 seconds, 8.0 MB, battle tested. Blood: 1.4 seconds, 5.5 MB, fresh and fast">
+  <img src="assets/poison.gif" width="930" alt="Two bottles. Rust: 0.59 seconds, 6.4 MB, battle tested. Blood: 0.67 seconds, 5.7 MB, fresh and small">
 </p>
 
 | | 🦀 Rust | 🩸 Blood |
 | --- | --- | --- |
-| **Scan 3 GB of logs** | 5.6 s | **1.4 s** |
-| **Hunt one secret** | 1.9 s | **0.5 s** |
-| **Size of the program** | 8.0 MB | **5.5 MB** |
-| **Most memory it used** | **637 MB** | 757 MB |
-| **Leaves secrets in its own memory** | a few | **none that I could find** |
+| **Scan 3 GB of logs** | **0.59 s** | 0.67 s |
+| **Hunt one secret** | **0.24 s** | 0.26 s |
+| **Start up** | 0.9 ms | **0.7 ms** |
+| **Size of the program** | 6.4 MB | **5.7 MB** |
+| **Zipped** | **2.6 MB** | 2.8 MB |
+| **Most memory** | **198 MB** | 230 MB |
+| **Leaves secrets in its own memory** | none that I could find | none that I could find |
 | **How grown up the language is** | **very** | pre-alpha, changes all the time |
 | **Runs on** | Linux, Apple and Intel Macs | Linux, Apple Macs |
 
-**Take Rust** if you want the boring safe choice. **Take Blood** if you want the fast one and you like living a little. You can't really go wrong, they check their own work the same way.
+**Take Rust** if you want the safe choice, the language is grown up and it's a bit faster. **Take Blood** if you want the small one and you like living a little. You can't really go wrong, they check their own work the same way.
 
-That's on my laptop (i9-14900HX, files already cached). And to be fair, most of the speed comes from smarter matching that the Rust one doesn't have yet. [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
+That's on my laptop (i9-14900HX, files already cached). [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
 
 ## Why
 
@@ -65,7 +67,7 @@ So I made this.
 * **Checks its work.** It scans again afterwards and tells you if anything survived.
 * **Tells you what to change.** With links to the page where you can revoke each key.
 
-It's fast too. The Blood one goes through 3 GB of my logs in about a second and a half.
+It's fast too. Both of them go through 3 GB of my logs in under a second.
 
 And nothing leaves your computer. There's no network code in it at all.
 
