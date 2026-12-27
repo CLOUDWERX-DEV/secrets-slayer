@@ -23,7 +23,6 @@ pub struct Cell {
     pub table: str
     pub column: str
     pub row: Row
-    pub bytes: Vec<u8>
     pub is_text: bool
     pub fixed: bool
     pub login: bool
@@ -153,7 +152,7 @@ pub fn tables(db: slayer.sql.Db) -> Vec<Table> needs { slayer.sql.Lib } fails { 
     out
 }
 
-priv fn read_table(db: slayer.sql.Db, t: Table, share: Share, f: Cell -> bool from { f }) -> bool needs { slayer.sql.Lib } fails { slayer.Fault } {
+priv fn read_table(db: slayer.sql.Db, t: Table, share: Share, f: (Cell, [u8]) -> bool from { f }) -> bool needs { slayer.sql.Lib } fails { slayer.Fault } {
     let sql = "SELECT "
     if t.key.is_empty() { sql.push("rowid") }
     for i in 0..t.key.len() {
@@ -172,18 +171,27 @@ priv fn read_table(db: slayer.sql.Db, t: Table, share: Share, f: Cell -> bool fr
     let q = db.query(sql, if share.some { [.Int(share.from), .Int(share.to)] } else { [] })?
     defer slayer.sql.Query.end(move q)
     let skip = slayer.ascii.max(t.key.len(), 1)
+    // One cell and one piece of memory for all of them.
+    let c = Cell { table: t.name.clone(), column: "", row: .Id(0), is_text: true, fixed: false, login: t.login }
+    let room: Vec<u8> = Vec.filled(4096, 0)
     while q.next()? {
+        let first = true
         for i in 0..all {
-            let .Some((bytes, is_text)) = q.bytes(skip + i, 4) else { continue }
-            let row = if t.key.is_empty() {
-                Row.Id(q.int(0))
-            } else {
-                let v: Vec<slayer.sql.Val> = []
-                for k in 0..skip { v.push(q.val(k)) }
-                Row.Key(v)
+            let .Some((len, is_text)) = q.read(skip + i, 4, mut room) else { continue }
+            if first {
+                first = false
+                if t.key.is_empty() {
+                    c.row = .Id(q.int(0))
+                } else {
+                    let v: Vec<slayer.sql.Val> = []
+                    for k in 0..skip { v.push(q.val(k)) }
+                    c.row = .Key(v)
+                }
             }
-            let column = if i < n { t.columns[i].clone() } else { t.fixed[i - n].clone() }
-            if !f(Cell { table: t.name.clone(), column, row, bytes, is_text, fixed: i >= n, login: t.login }) { return false }
+            c.column = if i < n { t.columns[i].clone() } else { t.fixed[i - n].clone() }
+            c.is_text = is_text
+            c.fixed = i >= n
+            if !f(c, room.view_of()[..len]) { return false }
         }
     }
     true
@@ -214,8 +222,8 @@ priv fn share(db: slayer.sql.Db, t: Table, at: u64, n: u64, of: u64) -> Option<S
     .Some(Share { some: true, from, to })
 }
 
-/// Calls `f` for every cell with text or bytes in it, in part `n` of `of`. `f` says whether to go on.
-pub fn each(db: slayer.sql.Db, n: u64, of: u64, f: Cell -> bool from { f }) -> Vec<str> needs { slayer.sql.Lib } fails { slayer.Fault } {
+/// Calls `f` for every cell with text or bytes in it, and with those, in part `n` of `of`. `f` says whether to go on.
+pub fn each(db: slayer.sql.Db, n: u64, of: u64, f: (Cell, [u8]) -> bool from { f }) -> Vec<str> needs { slayer.sql.Lib } fails { slayer.Fault } {
     let trouble: Vec<str> = []
     let at: u64 = 0
     for t in tables(db)? {

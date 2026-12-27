@@ -53,9 +53,9 @@ priv fn in_text(source: u64, own: Option<slayer.apps.Curse>, buf: [u8], base: u6
 }
 
 /// The same for a cell of a database.
-priv fn in_cell(source: u64, own: Option<slayer.apps.Curse>, c: slayer.cells.Cell, start: u64, len: u64) -> Option<(slayer.Place, bool)> {
+priv fn in_cell(source: u64, own: Option<slayer.apps.Curse>, c: slayer.cells.Cell, bytes: [u8], start: u64, len: u64) -> Option<(slayer.Place, bool)> {
     let risk = if c.fixed { Option.Some(slayer.apps.Curse.Keyed) } else { own }
-    let .Some((cursed, json)) = weigh(c.bytes, start, risk) else { return .None }
+    let .Some((cursed, json)) = weigh(bytes, start, risk) else { return .None }
     let at = slayer.At.Cell { table: c.table.clone(), column: c.column.clone(), row: c.row.clone(), offset: start }
     // A binary cell can hold JSON anywhere, so escaping is taken off there too.
     .Some((slayer.Place { source, at, line: c.row.number(), len, cursed }, json || !c.is_text))
@@ -85,9 +85,9 @@ priv fn guesses(t: slayer.work.Task, s: slayer.apps.Source, rules: slayer.rules.
             .Cells { n, of } => {
                 let db = slayer.sql.Db.open(t.path, .Read)?
                 defer slayer.sql.Db.close(move db)
-                trouble = slayer.cells.each(db, n, of, { c =>
+                trouble = slayer.cells.each(db, n, of, { c, bytes =>
                     if !c.login && !c.fixed {
-                        for h in rules.find(mut desk, c.bytes) { keep(mut out, p, c.bytes, h, in_cell(i, s.cursed, c, h.start, h.end - h.start)) }
+                        for h in rules.find(mut desk, bytes) { keep(mut out, p, bytes, h, in_cell(i, s.cursed, c, bytes, h.start, h.end - h.start)) }
                     }
                     !p.stopped()
                 })?
@@ -144,14 +144,14 @@ priv fn copies_in(t: slayer.work.Task, s: slayer.apps.Source, net: Net, p: slaye
                 let told: Vec<bool> = Vec.filled(net.findings, false)
                 let db = slayer.sql.Db.open(t.path, .Read)?
                 defer slayer.sql.Db.close(move db)
-                trouble = slayer.cells.each(db, n, of, { c =>
-                    net.each(c.bytes, { who, start, end =>
+                trouble = slayer.cells.each(db, n, of, { c, bytes =>
+                    net.each(bytes, { who, start, end =>
                         if !told[who] {
                             told[who] = true
                             out.push(Copy { who, seen: .InRow })
                         }
-                        if !c.login && fits(c.bytes, start, end) {
-                            if in_cell(i, s.cursed, c, start, end - start) is .Some((place, _)) { out.push(Copy { who, seen: .At(place.clone()) }) }
+                        if !c.login && fits(bytes, start, end) {
+                            if in_cell(i, s.cursed, c, bytes, start, end - start) is .Some((place, _)) { out.push(Copy { who, seen: .At(place.clone()) }) }
                         }
                     })
                     !p.stopped()

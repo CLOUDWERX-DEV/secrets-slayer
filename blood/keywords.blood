@@ -180,11 +180,13 @@ pub fn Keywords.new(words: Vec<Vec<u8>>) -> Keywords {
     (n, i)
 }
 
+/// Something for `each` to write on. It can be used again and again.
+pub fn scratch() -> Vec<u32> { Vec.filled(BLOCK + 4, 0) }
+
 /// Every match, also the ones inside others: by where they end, the longest first.
-pub fn Keywords.each(k: Keywords, buf: [u8], sink: slayer.aho.Found -> () from { sink }) {
+pub fn Keywords.each(k: Keywords, buf: [u8], mut found: Vec<u32>, sink: slayer.aho.Found -> () from { sink }) {
     if buf.len() < 3 { return }
     let end = buf.len() - 2
-    let found: Vec<u32> = Vec.filled(if buf.len() < 34 { 4u64 } else { BLOCK + 4 }, 0)
     // Matches that are found but not told yet, because a shorter one that ends sooner may follow.
     let held: Vec<slayer.aho.Found> = []
     let at: u64 = 0

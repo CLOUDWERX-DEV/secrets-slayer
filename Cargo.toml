@@ -48,6 +48,11 @@ zstd = "0.14"
 tempfile = "3"
 
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
 strip = true
+
+# Everything is built small, except for what a scan spends its time in.
+[profile.release.package]
+secrets-slayer.opt-level = 3

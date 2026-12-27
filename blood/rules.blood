@@ -55,6 +55,7 @@ pub struct Rules {
 
 /// Room for the matchers to work in. One per thread.
 pub struct Desk {
+    priv found: Vec<u32>
     /// Made when a pattern is first needed, because most files need none.
     priv works: Vec<Option<regex.PikeWork>>
     priv guess: slayer.guess.Desk
@@ -115,7 +116,7 @@ pub fn Rules.new(custom: Vec<CustomRule>) -> Rules fails { BadRule } {
 pub fn Rules.desk(r: Rules) -> Desk {
     let works: Vec<Option<regex.PikeWork>> = []
     for _ in r.list { works.push(.None) }
-    Desk { works, guess: r.guesser.desk() }
+    Desk { found: slayer.keywords.scratch(), works, guess: r.guesser.desk() }
 }
 
 pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
@@ -128,7 +129,8 @@ pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
 /// How many keywords there are in a piece of text.
 pub fn Rules.count(r: Rules, buf: [u8]) -> u64 {
     let n: u64 = 0
-    r.keywords.each(buf) { _ => n += 1 }
+    let found = slayer.keywords.scratch()
+    r.keywords.each(buf, mut found) { _ => n += 1 }
     n
 }
 
@@ -150,7 +152,9 @@ priv fn Rules.search(r: Rules, mut desk: Desk, buf: [u8], quick: bool) -> Vec<Hi
     let seen: Vec<u64> = []
     let guessed: u64 = 0
     let logins = slayer.quick.Logins.new()
-    r.keywords.each(buf) { k =>
+    // Taken out while it's in use, because the patterns need the rest of the desk.
+    let found = std.mem.take(mut desk.found)
+    r.keywords.each(buf, mut found) { k =>
         if r.owner[k.word] is .Some(i) {
             if seen.is_empty() { seen = Vec.filled(r.list.len(), 0) }
             if k.end > seen[i] && !(quick && r.pointless(i, buf, k.end, mut logins)) {
@@ -165,6 +169,7 @@ priv fn Rules.search(r: Rules, mut desk: Desk, buf: [u8], quick: bool) -> Vec<Hi
             guessed = k.end + 1
         }
     }
+    desk.found = found
     for i in r.first_custom..r.list.len() {
         let _ = shape(r, i, mut desk, buf, 0, buf.len(), buf.len(), mut hits)
     }

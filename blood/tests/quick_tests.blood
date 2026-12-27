@@ -91,11 +91,12 @@ test "the keywords are found like the thorough way does, in the same order" {
     ]
     let (mine, book) = (slayer.keywords.Keywords.new(words), slayer.aho.Finder.new(words, true))
     let seen: u64 = 0
+    let scratch = slayer.keywords.scratch()
     for _ in 0..20000u64 {
         let text = std.bytes.of_str(nonsense(mut dice, pieces, 40))
         let a = ""
         let b = ""
-        mine.each(text) { m =>
+        mine.each(text, mut scratch) { m =>
             a.push("${m.word} ${m.start} ${m.end},")
             seen += 1
         }
