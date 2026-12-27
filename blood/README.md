@@ -8,6 +8,7 @@ You need Blood 0.0.24 and a C compiler, because SQLite and zstd come along as C 
 
 ```sh
 cd blood
+blood pkg fetch
 blood build slayer.main -o slayer
 ./slayer --demo
 ```
@@ -43,6 +44,8 @@ It started out slower than the Rust one. Now it's the other way around. Same 3 G
 | most memory it used | 637 MB | 757 MB |
 
 `scripts/bench.py` measures all of that, try it on yours.
+
+To be fair to Rust: most of that speed comes from smarter matching and not from the language. The first version in here did it exactly like the Rust one and took 10.8 seconds. The tricks that made it fast (`quick.blood`, `flat.blood` and `skip.blood`) would work in Rust too.
 
 The memory is higher on purpose. This version writes over everything it lets go of, and when I looked through its memory after a kill in a pretend home on Linux, none of the tokens I searched for were left. Blood has a switch for that but only looks at it when a program starts, so `scan`, `slay`, `hunt` and the full screen version start themselves over once with it on. On a Mac that covers Blood's own memory but not what SQLite and zstd use.
 

@@ -39,6 +39,7 @@ If you changed something in `blood/`:
 
 ```sh
 cd blood
+blood pkg fetch
 blood check
 blood test --release
 blood lint

@@ -47,7 +47,7 @@ There are two of them. Same commands, same screens, same results, and the files 
 
 **Take Rust** if you want the boring safe choice. **Take Blood** if you want the fast one and you like living a little. You can't really go wrong, they check their own work the same way.
 
-That's on my laptop (i9-14900HX, files already cached). [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
+That's on my laptop (i9-14900HX, files already cached). And to be fair, most of the speed comes from smarter matching that the Rust one doesn't have yet. [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
 
 ## Why
 
@@ -115,6 +115,7 @@ or with [Blood](https://github.com/anomalyco/blood) 0.0.24:
 ```sh
 git clone https://github.com/CLOUDWERX-DEV/secrets-slayer
 cd secrets-slayer/blood
+blood pkg fetch
 blood build slayer.main -o slayer
 ```
 

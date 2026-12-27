@@ -40,6 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/get-blood.sh
+      - run: blood pkg fetch
+        working-directory: blood
       - run: blood test --release
         working-directory: blood
       - run: blood build slayer.main -o ../slayer
