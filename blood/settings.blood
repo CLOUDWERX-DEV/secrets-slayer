@@ -219,40 +219,11 @@ priv fn drawn(text: str, o: Oops) -> str {
     "TOML parse error at line $line, column $column\n$gap |\n$line | $shown\n$gap | $marks\n${o.what}\n"
 }
 
-/// What's wrong with a file that isn't TOML, in the words people know from other tools.
-priv fn syntax(text: str, e: toml.Error) -> Oops {
-    let at = slayer.ascii.min(e.offset, text.len())
-    let bytes = slayer.ascii.owned(text)
-    let (_, hi) = slayer.feed.line_around(bytes, at)
-    let (lo, _) = slayer.feed.line_around(bytes, at)
-    let line = std.text.from_utf8_lossy(bytes.view_of()[lo..hi])
-    let what = e.msg.lower()
-    if what.contains("duplicate") || what.contains("already") || what.contains("defined") {
-        return Oops { from: at, to: at + slayer.ascii.max(slayer.ascii.min(std.text.find(line, " ") ?? 1, hi - at), 1), what: "duplicate key" }
-    }
-    // An open list goes on to the end of the file, so the mistake is after the last thing that's there.
-    let last = text.trim_end().len()
-    if at >= last && what.contains("array") { return Oops { from: last, to: last, what: "unclosed array, expected `]`" } }
-    let equals = std.text.find(line, "=") ?? line.len()
-    if equals == line.len() && !line.starts_with("[") {
-        let word = std.text.find(line, " ") ?? line.len()
-        return Oops { from: lo + slayer.ascii.min(word + 1, line.len()), to: 0, what: "key with no value, expected `=`" }
-    }
-    let from = lo + equals + 1
-    while from < hi && bytes[from] == ' ' { from += 1 }
-    let first: u8 = if from < hi { bytes[from] } else { 0 }
-    if first == '"' { return Oops { from: hi, to: hi, what: "invalid basic string, expected `\"`" } }
-    if first == '[' { return Oops { from: hi, to: hi, what: "unclosed array, expected `]`" } }
-    if from >= hi || slayer.ascii.is_alpha(first) {
-        return Oops { from, to: hi, what: "string values must be quoted, expected literal string" }
-    }
-    Oops { from: at, to: at, what: e.msg.clone() }
-}
-
 pub fn read(text: str) -> Settings fails { slayer.Fault } {
+    if slayer.mistake.find(text) is .Some(m) { fail slayer.Fault { text: drawn(text, Oops { from: m.from, to: m.to, what: m.what.clone() }) } }
     let doc = try {
         let _ = toml.parse(text)?
         toml.parse_cst_bytes_with(text, .V1_1)?
-    } catch { e => fail slayer.Fault { text: drawn(text, syntax(text, e)) } }
+    } catch { e => fail slayer.Fault { text: drawn(text, Oops { from: e.offset, to: e.offset, what: e.msg }) } }
     try { settle(text, doc)? } catch { e => fail slayer.Fault { text: drawn(text, e) } }
 }

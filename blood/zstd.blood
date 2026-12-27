@@ -18,9 +18,9 @@ priv const ROOM: u64 = 131072
 priv const LEVEL: i32 = 100
 
 /// A compressed log that's being read.
-pub linear struct Reader { priv at: u64, priv more: bool = false }
+pub linear struct Reader { priv at: u64, priv more: bool = false, priv room: Vec<u8> }
 
-pub fn Reader.new() -> Reader needs { Zstd } { Reader { at: Zstd.new_unpacker() } }
+pub fn Reader.new() -> Reader needs { Zstd } { Reader { at: Zstd.new_unpacker(), room: Vec.filled(ROOM, 0) } }
 
 pub fn Reader.close(move r: Reader) needs { Zstd } {
     let Reader { at, .. } = move r
@@ -28,15 +28,14 @@ pub fn Reader.close(move r: Reader) needs { Zstd } {
 }
 
 /// Unpacks a piece onto the end of `out`.
-pub fn Reader.push(mut r: Reader, packed: [u8], mut out: Vec<u8>) needs { Zstd, slayer.sql.Lib } fails { slayer.Fault } {
+pub fn Reader.push(mut r: Reader, packed: [u8], mut out: std.bytes.Bytes) needs { Zstd, slayer.sql.Lib } fails { slayer.Fault } {
     let read: u64 = 0
-    let room: Vec<u8> = Vec.filled(ROOM, 0)
     let full = false
     while read < packed.len() || full {
         let n: u64 = 0
-        let left = Zstd.unpack(r.at, mut room, ROOM, mut n, packed, packed.len(), mut read)
+        let left = Zstd.unpack(r.at, mut r.room, ROOM, mut n, packed, packed.len(), mut read)
         if Zstd.is_error(left) != 0 { fail slayer.Fault { text: slayer.sql.c_text(Zstd.name(left)) } }
-        out.append_copy(slayer.ascii.owned(room.view_of()[..n]))
+        out.push_bytes(r.room.view_of()[..n])
         r.more = left != 0
         // Once a frame is over there's nothing held back, however full the room was.
         full = n == ROOM && r.more
@@ -51,10 +50,10 @@ pub fn Reader.end(r: Reader) fails { slayer.Fault } {
 pub fn unpack(raw: [u8]) -> Vec<u8> needs { Zstd, slayer.sql.Lib } fails { slayer.Fault } {
     let r = Reader.new()
     defer Reader.close(move r)
-    let out: Vec<u8> = []
+    let out = std.bytes.Bytes.new()
     r.push(raw, mut out)?
     r.end()?
-    out
+    out.into_vec()
 }
 
 pub fn pack(text: [u8]) -> Vec<u8> needs { Zstd } {

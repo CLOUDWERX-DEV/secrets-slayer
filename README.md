@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="150" alt="Secrets Slayer logo: a skull with a keyhole nose and a key shaped sword through it">
+  <img src="assets/cover.gif" width="930" alt="Secrets Slayer in dripping red pixel letters between two skulls with key shaped swords through them, over a lake of blood">
 </p>
 
 <h1 align="center">Secrets Slayer</h1>
@@ -19,6 +19,36 @@
   <img src="assets/demo.gif" width="930" alt="Secrets Slayer finding 9 secrets in 27 places, slashing them and showing which keys to change">
 </p>
 
+<p align="center">
+  <a href="https://digitalfood.dev/post/secrets-slayer-rewritten-in-blood"><img src="assets/year.gif" width="930" alt="2027, year of the Blood rewrite. Click to read the whole story"></a>
+</p>
+
+<h3 align="center">
+  🩸 <a href="https://digitalfood.dev/post/secrets-slayer-rewritten-in-blood">READ THE STORY: I had the whole thing rewritten in Blood, and now it's 4 times as fast</a> 🩸
+</h3>
+
+## Pick your poison
+
+There are two of them. Same commands, same screens, same results, and the files they wipe come out the same down to the byte. One is written in Rust, the other one in [Blood](https://github.com/anomalyco/blood), which is a really new language and yeah, the name fits.
+
+<p align="center">
+  <img src="assets/poison.gif" width="930" alt="Two bottles. Rust: 5.6 seconds, 8.0 MB, battle tested. Blood: 1.4 seconds, 5.5 MB, fresh and fast">
+</p>
+
+| | 🦀 Rust | 🩸 Blood |
+| --- | --- | --- |
+| **Scan 3 GB of logs** | 5.6 s | **1.4 s** |
+| **Hunt one secret** | 1.9 s | **0.5 s** |
+| **Size of the program** | 8.0 MB | **5.5 MB** |
+| **Most memory it used** | **637 MB** | 757 MB |
+| **Leaves secrets in its own memory** | a few | **none that I could find** |
+| **How grown up the language is** | **very** | pre-alpha, changes all the time |
+| **Runs on** | Linux, Apple and Intel Macs | Linux, Apple Macs |
+
+**Take Rust** if you want the boring safe choice. **Take Blood** if you want the fast one and you like living a little. You can't really go wrong, they check their own work the same way.
+
+That's on my laptop (i9-14900HX, files already cached). [`scripts/bench.py`](scripts/bench.py) measures it on yours, and [the Blood readme](blood/README.md) has the details.
+
 ## Why
 
 You know how it goes. You're deep in something, the agent needs the database password, and you just paste it in because it's quicker. Or it runs `cat .env` and there goes everything.
@@ -35,7 +65,7 @@ So I made this.
 * **Checks its work.** It scans again afterwards and tells you if anything survived.
 * **Tells you what to change.** With links to the page where you can revoke each key.
 
-It's fast too. It goes through 2.8 GB of my logs in about 4 seconds.
+It's fast too. The Blood one goes through 3 GB of my logs in about a second and a half.
 
 And nothing leaves your computer. There's no network code in it at all.
 
@@ -54,10 +84,38 @@ It figures out which ones you have. Turn any of them on or off, or [add your own
 
 ## Get it
 
-Grab a build for Linux or macOS from the [releases page](https://github.com/CLOUDWERX-DEV/secrets-slayer/releases), or build it with [Rust](https://rustup.rs):
+Everything is on the [releases page](https://github.com/CLOUDWERX-DEV/secrets-slayer/releases/latest). The files with `rust` in the name are the Rust one, the ones with `blood` are the Blood one.
+
+| Your computer | 🦀 Rust | 🩸 Blood |
+| --- | --- | --- |
+| Any Linux, no installing | `rust-...-x86_64.AppImage` | `blood-...-x86_64.AppImage` |
+| Debian, Ubuntu, Mint | `rust-...-x86_64.deb` | `blood-...-x86_64.deb` |
+| Linux, just the program | `rust-...-x86_64.tar.gz` | `blood-...-x86_64.tar.gz` |
+| Linux on ARM | the same, with `aarch64` | the same, with `aarch64` |
+| Mac with Apple silicon | `rust-...-macos-aarch64.tar.gz` | `blood-...-macos-aarch64.tar.gz` |
+| Mac with Intel | `rust-...-macos-x86_64.tar.gz` | sorry, Blood doesn't do those |
+
+The AppImage is one file, make it executable and run it:
+
+```sh
+chmod +x secrets-slayer-blood-*.AppImage
+./secrets-slayer-blood-*.AppImage --demo
+```
+
+The Blood one needs a CPU from the last ten years or so (AVX2 on Intel and AMD).
+
+Or build it yourself, with [Rust](https://rustup.rs):
 
 ```sh
 cargo install --git https://github.com/CLOUDWERX-DEV/secrets-slayer
+```
+
+or with [Blood](https://github.com/anomalyco/blood) 0.0.24:
+
+```sh
+git clone https://github.com/CLOUDWERX-DEV/secrets-slayer
+cd secrets-slayer/blood
+blood build slayer.main -o slayer
 ```
 
 Windows isn't tested. It might work, I honestly don't know.
@@ -79,6 +137,10 @@ slayer
 That's it really. It scans, you look, you press `s`.
 
 ![The kill list](assets/main.png)
+
+There's a setting for how much blood you want. This is the most you can get:
+
+![A whole kill at the highest blood setting: nine secrets get slashed and 27 copies turn into X's](assets/massacre.gif)
 
 | Key | What it does |
 | --- | --- |
@@ -149,23 +211,15 @@ Chats that are open right now are skipped too, unless you say otherwise. The app
 * **Old Antigravity chats are encrypted** (the `.pb` ones), so it can't look in those. It tells you how many there are.
 * **Your logins are left alone.** It never touches the file or table an app signs in with.
 
-## There's a second one, in Blood
-
-I also had the whole thing written again in [Blood](https://github.com/anomalyco/blood), which is a really new language and yeah, the name fits. It's in [`blood/`](blood/). Same commands, same screens, and the files it wipes come out the same down to the byte.
-
-```sh
-cd blood
-blood build slayer.main -o slayer
-./slayer --demo
-```
-
-It's slower though, about 14 seconds for 3 GB of logs where the Rust one takes 8, and it doesn't clean secrets out of its own memory. So the releases are still the Rust one and that's the one I'd use. [The rest of the differences](blood/README.md#whats-different) are in its own readme.
-
 ## Help out
 
 Bugs, new token shapes, another app, all welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has what you need. If you found a security problem, [tell me privately](SECURITY.md).
 
 If it saved your ass, you can [buy me a coffee](https://buymeacoffee.com/cloudwerxl3) or [sponsor me](https://github.com/sponsors/CLOUDWERX-DEV). There's also a [Discord](https://discord.gg/CKMYu6hMW).
+
+<p align="center">
+  <img src="assets/drip.gif" width="930" alt="">
+</p>
 
 ## License
 

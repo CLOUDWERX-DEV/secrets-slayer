@@ -1,10 +1,10 @@
 Package {
     name: "slayer"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "slayer.main"
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "toml", source: .Blood }]
     ffi: Ffi {
-        symbols: ["sqlite3_*", "ZSTD_*", "memcpy", "strlen", "sinf", "cosf", "chmod"]
+        symbols: ["sqlite3_*", "ZSTD_*", "memcpy", "strlen", "sinf", "cosf", "chmod", "mallopt"]
         common: Link {
             c_sources: [
                 "c/sqlite3.c",

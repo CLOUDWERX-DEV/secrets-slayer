@@ -1,7 +1,7 @@
 /// Hunts down passwords, API keys and tokens in AI coding chat logs and X's them out.
 namespace slayer
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 priv fn run(a: slayer.args.Asked) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.Poll, std.tasks.Tasks,
@@ -66,5 +66,13 @@ fn main() -> u8 needs {
 } {
     let args: Vec<str> = []
     for a in std.os.args() { args.push(a.clone()) }
+    // Only what looks into logs gets to see secrets.
+    let looks = args.is_empty()
+    for a in args {
+        if a == "scan" || a == "slay" || a == "hunt" || a == "--demo" { looks = true }
+    }
+    if looks {
+        provide { std.sys.ProcSys, slayer.clean.Memory } { slayer.clean.start() }
+    }
     provide { std.tasks.PoolTasks, std.os.ExitCleanup, slayer.sql.Lib, slayer.zstd.Zstd, slayer.wipe.Mode, slayer.art.Maths } { serve(args) }
 }

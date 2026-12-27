@@ -17,6 +17,8 @@ struct Reader {
     repeated: bool = false
     /// What to add where, so that the matcher here reads it too.
     edits: Vec<(u64, str)> = []
+    /// Repetitions that are too big for the matcher here, and the smaller ones that do the same.
+    swaps: Vec<(u64, u64, str)> = []
 }
 
 priv const EARLY: str = "incomplete escape sequence, reached end of pattern prematurely"
@@ -248,17 +250,61 @@ priv fn Reader.counted(mut r: Reader) fails { Mistake } {
     let low = r.number()
     if r.end() { fail bad(start, r.at, open) }
     let fits = true
+    let most: Option<u64> = .None
+    let endless = false
     if r.is(',') {
         if !r.step() { fail bad(start, r.at, open) }
         let from = need(low)?
-        if !r.is('}') { fits = need(r.number())? >= from }
+        endless = r.is('}')
+        if !endless {
+            most = .Some(need(r.number())?)
+            fits = (most ?? 0) >= from
+        }
     } else {
         let _ = need(low)?
     }
     if !r.is('}') { fail bad(start, r.at, open) }
     r.at += 1
     if r.is('?') { r.at += 1 }
+    if fits { r.shrink(start, need(low)?, most, endless) }
     if !fits { fail bad(start, r.at, "invalid repetition count range, the start must be <= the end") }
+}
+
+/// The most that one repetition can do here, and the most that's worth taking apart.
+priv const ONCE: u64 = 4096
+priv const WORTH: u64 = 100000
+
+/// Writes a big repetition as a row of smaller ones. `low` is how often at least, `most` how often at most.
+priv fn Reader.shrink(mut r: Reader, at: u64, low: u64, most: Option<u64>, endless: bool) {
+    let high = slayer.ascii.max(low, most ?? 0)
+    if high <= ONCE || high > WORTH { return }
+    let from = r.piece ?? return
+    let piece = text_of(r.p, from, at)
+    // A group that keeps what it finds can't be there twice.
+    if piece.replace("(?:", "").replace("\\(", "").contains("(") || !r.edits.is_empty() { return }
+    let lazy = if r.p[r.at - 1] == '?' { "?" } else { "" }
+    let out = ""
+    let left = low
+    while left > 0 {
+        let n = slayer.ascii.min(left, ONCE)
+        left -= n
+        if !out.is_empty() { out.push(piece) }
+        out.push(if left == 0 && endless { "{$n,}$lazy" } else { "{$n}$lazy" })
+    }
+    left = high - low
+    while left > 0 {
+        let n = slayer.ascii.min(left, ONCE)
+        left -= n
+        if !out.is_empty() { out.push(piece) }
+        out.push("{0,$n}$lazy")
+    }
+    r.swaps.push((at, r.at, out))
+}
+
+priv fn text_of(p: Vec<u32>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push_char(std.text.Char(p[i])) }
+    out
 }
 
 /// What an escape stands for: a character, or something bigger.
@@ -450,25 +496,22 @@ pub fn plain(pattern: str) -> str {
         r.all()?
         true
     } catch { Mistake { .. } => false }
-    if !fine || r.edits.is_empty() { return pattern.clone() }
+    if !fine || (r.edits.is_empty() && r.swaps.is_empty()) { return pattern.clone() }
     let out = ""
+    let done: u64 = 0
     for i in 0..r.p.len() + 1 {
+        if i < done { continue }
         for e in r.edits {
             if e.0 == i { out.push(e.1) }
         }
-        if i < r.p.len() { out.push_char(std.text.Char(r.p[i])) }
+        for s in r.swaps {
+            if s.0 != i { continue }
+            out.push(s.2)
+            done = s.1
+        }
+        if i < r.p.len() && i >= done { out.push_char(std.text.Char(r.p[i])) }
     }
     out
-}
-
-/// The biggest number in a part of a pattern.
-priv fn most(p: Vec<u32>, from: u64, to: u64) -> u64 {
-    let (n, best): (u64, u64) = (0, 0)
-    for i in from..slayer.ascii.min(to, p.len()) {
-        n = if is_digit(p[i]) { slayer.ascii.min(n * 10 + digit(p[i]), 1 << 40) } else { 0 }
-        best = slayer.ascii.max(best, n)
-    }
-    best
 }
 
 /// `why` is what the matcher had against it, for when the pattern itself is fine.
@@ -476,7 +519,6 @@ pub fn explain(pattern: str, from: u64, to: u64, why: str) -> str {
     let r = reader(pattern)
     let m = try {
         r.all()?
-        if why.contains("unrolled") && most(r.p, from, to) < 100000 { return "it repeats something more than 4096 times, and that's the most it can do" }
         if why.contains("unrolled") || why.contains("budget") { return "Compiled regex exceeds size limit of 10485760 bytes." }
         let known = if why.contains("no Unicode property") { "Unicode property not found" } else { why.clone() }
         bad(from, to, known)

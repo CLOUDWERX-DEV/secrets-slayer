@@ -173,3 +173,22 @@ test "keys and clicks are read however they arrive" {
     assert d.feed(std.bytes.of_str("\u{1b}["), true).is_empty()
     assert d.feed(std.bytes.of_str("A"), false).len() == 1
 }
+
+test "mistakes in the settings are found where they are" {
+    let told = [
+        ("gore 2\n", "5 5 key with no value, expected `=`"),
+        // How the lines are put together comes before what's in them.
+        ("editor = \"vi\ngore 2\n", "18 18 key with no value, expected `=`"),
+        ("editor = \"vi\n", "12 12 invalid basic string, expected `\"`"),
+        ("editor = vi\n", "9 11 string values must be quoted, expected literal string"),
+        ("off = [\"a\"\n", "10 10 unclosed array, expected `]`"),
+        ("gore = 1\ngore = 2\n", "9 13 duplicate key"),
+        ("a = 1\n[[a.b]]\n.c = 2\n", "14 14 unquoted keys cannot be empty, expected letters, numbers, `-`, `_`"),
+        ("a = 1979-02-29\n", "4 14 invalid date, expected day between 01 and 28"),
+    ]
+    for t in told {
+        let .Some(m) = slayer.mistake.find(t.0) else { assert false }
+        assert "${m.from} ${m.to} ${m.what}" == t.1
+    }
+    assert slayer.mistake.find("[[app]]\nname = 'x'\npaths = [\n  \"/a\", # one\n]\n[[app]]\nname = 'y'\n").is_none()
+}

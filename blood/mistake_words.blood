@@ -1,0 +1,167 @@
+/// The words and signs a settings file is made of, and what can be wrong inside one of them.
+namespace slayer.mistake
+
+/// What it is: one of `[]{}.=,` as itself, `w` for spaces, `n` for a line end, `c` for a comment, `'` and `"` for text on
+/// one line, `L` and `B` for text over many lines, `a` for anything else and `$` for the end of the file.
+@derive(Copy)
+priv struct Word { kind: u8, from: u64, to: u64 }
+
+/// Something that's wrong, and where.
+pub struct Mistake { pub from: u64, pub to: u64, pub what: str }
+
+/// Splits the file up.
+priv fn words(b: [u8]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = if slayer.ascii.starts_with(b, "\u{feff}") { 3 } else { 0 }
+    while i < b.len() {
+        let c = b[i]
+        let from = i
+        let kind = c
+        if slayer.ascii.has("[]{}.=,\n", c) {
+            i += 1
+            if c == '\n' { kind = 'n' }
+        } else if c == ' ' || c == '\t' {
+            while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+            kind = 'w'
+        } else if c == '#' {
+            while i < b.len() && b[i] != '\n' && b[i] != '\r' { i += 1 }
+            kind = 'c'
+        } else if c == '\r' {
+            i += 1
+            if i < b.len() && b[i] == '\n' { i += 1 }
+            kind = 'n'
+        } else if c == '\'' || c == '"' {
+            let three = i + 2 < b.len() && b[i + 1] == c && b[i + 2] == c
+            i = if three { long_end(b, i + 3, c) } else { short_end(b, i + 1, c) }
+            if three { kind = if c == '"' { 'B' } else { 'L' } }
+        } else {
+            while i < b.len() && !slayer.ascii.has(".=,[]{} \t#\r\n", b[i]) { i += 1 }
+            kind = 'a'
+        }
+        out.push(Word { kind, from, to: i })
+    }
+    out.push(Word { kind: '$', from: i, to: i })
+    out
+}
+
+priv fn short_end(b: [u8], from: u64, quote: u8) -> u64 {
+    let i = from
+    while i < b.len() {
+        if b[i] == quote { return i + 1 }
+        if b[i] == '\n' { return i }
+        i += 1
+        if quote == '"' && b[i - 1] == '\\' && i < b.len() && (b[i] == '\\' || b[i] == '"') { i += 1 }
+    }
+    i
+}
+
+priv fn long_end(b: [u8], from: u64, quote: u8) -> u64 {
+    let i = from
+    while i < b.len() {
+        if i + 2 < b.len() && b[i] == quote && b[i + 1] == quote && b[i + 2] == quote {
+            i += 3
+            // Up to two more belong to the text.
+            if i < b.len() && b[i] == quote { i += 1 } else { return i }
+            return if i < b.len() && b[i] == quote { i + 1 } else { i }
+        }
+        i += 1
+        if quote == '"' && b[i - 1] == '\\' && i < b.len() && (b[i] == '\\' || b[i] == '"') { i += 1 }
+    }
+    i
+}
+
+priv fn bad(from: u64, to: u64, what: str) -> Option<Mistake> { .Some(Mistake { from, to, what: what.clone() }) }
+
+/// Whether a byte can be in text as it is.
+@inline priv fn is_fine(c: u8) -> bool { c == '\t' || (c >= 32 && c != 127) }
+
+priv const ESCAPES: str = "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`"
+priv const RETURN: str = "carriage return must be followed by newline, expected newline"
+
+/// What's wrong with a comment or the end of a line.
+priv fn in_blank(b: [u8], w: Word) -> Option<Mistake> {
+    if w.kind == 'n' { return if w.to - w.from == 1 && b[w.from] == '\r' { bad(w.to, w.to, RETURN) } else { .None } }
+    for i in w.from..w.to {
+        if !is_fine(b[i]) { return bad(i, i, "invalid comment character, expected printable characters") }
+    }
+    .None
+}
+
+/// What's wrong with text in quotes.
+priv fn in_text(b: [u8], w: Word) -> Option<Mistake> {
+    let long = w.kind == 'L' || w.kind == 'B'
+    let quote: u8 = if w.kind == 'L' { '\'' } else if w.kind == 'B' { '"' } else { w.kind }
+    let size: u64 = if long { 3 } else { 1 }
+    let name = "invalid ${if long { "multi-line " } else { "" }}${if quote == '"' { "basic" } else { "literal" }} string"
+    let i = w.from + size
+    if long && i < w.to && b[i] == '\n' { i += 1 } else if long && i + 1 < w.to && b[i] == '\r' && b[i + 1] == '\n' { i += 2 }
+    let closed = w.to >= i + size
+    for k in 1..size + 1 {
+        if closed && b[w.to - k] != quote { closed = false }
+    }
+    if !closed { return bad(w.to, w.to, "$name, expected `${if quote == '"' { "\"" } else { "'" }}`") }
+    let end = w.to - size
+    while i < end {
+        let c = b[i]
+        if long && c == '\r' {
+            if i + 1 >= end || b[i + 1] != '\n' { return bad(i + 1, i + 1, RETURN) }
+        } else if c == '\\' && quote == '"' {
+            let (next, wrong) = after_escape(b, i + 1, end, long, name)
+            if wrong.is_some() { return wrong }
+            i = next
+            continue
+        } else if !is_fine(c) && !(long && c == '\n') {
+            if quote != '"' {
+                return bad(i, i, if long { "$name, expected non-single-quote characters" } else { "$name, expected non-single-quote visible characters" })
+            }
+            let to = i
+            while to < end && !is_fine(b[to]) && !(long && (b[to] == '\n' || b[to] == '\r')) { to += 1 }
+            return bad(i, to, if long { "$name, expected `\\`, characters" } else { "$name, expected non-double-quote visible characters, `\\`" })
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Steps over what comes after a backslash.
+priv fn after_escape(b: [u8], at: u64, end: u64, long: bool, name: str) -> (u64, Option<Mistake>) {
+    if at >= end { return (at, bad(at, at, ESCAPES)) }
+    let c = b[at]
+    if long && (c == ' ' || c == '\t' || c == '\r' || c == '\n') { return after_break(b, at, end, name) }
+    if slayer.ascii.has("befnrt\\\"", c) { return (at + 1, .None) }
+    let need: u64 = if c == 'x' { 2 } else if c == 'u' { 4 } else if c == 'U' { 8 } else { return (at, bad(at, at, ESCAPES)) }
+    let i = at + 1
+    let n: u64 = 0
+    while i < end && i < at + 1 + need && slayer.ascii.is_hex(b[i]) {
+        n = n * 16 + (if b[i] <= '9' { b[i] - '0' } else { (b[i] | 32) - 'a' + 10 }).to_u64()
+        i += 1
+    }
+    if i < at + 1 + need { return (i, bad(i, i, "too few unicode value digits, expected unicode hexadecimal value")) }
+    if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { return (i, bad(at + 1, at + 1, "invalid value, expected unicode hexadecimal value")) }
+    (i, .None)
+}
+
+/// A backslash at the end of a line eats everything up to the next word.
+priv fn after_break(b: [u8], at: u64, end: u64, name: str) -> (u64, Option<Mistake>) {
+    let i = at
+    while i < end && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    if i >= end || (b[i] != '\n' && b[i] != '\r') { return (i, bad(i, i, "$name, expected newline")) }
+    while i < end && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+        i += 1
+        if b[i - 1] == '\r' && (i >= end || b[i] != '\n') { return (i, bad(i, i, RETURN)) }
+    }
+    (i, .None)
+}
+
+/// What's wrong with a name without quotes.
+priv fn in_name(b: [u8], from: u64, to: u64) -> Option<Mistake> {
+    let tail = "expected letters, numbers, `-`, `_`"
+    if from == to { return bad(from, to, "unquoted keys cannot be empty, $tail") }
+    for i in from..to {
+        if slayer.ascii.is_word(b[i]) || b[i] == '-' { continue }
+        let end = i
+        while end < to && !slayer.ascii.is_word(b[end]) && b[end] != '-' { end += 1 }
+        return bad(i, end, "invalid unquoted key, $tail")
+    }
+    .None
+}

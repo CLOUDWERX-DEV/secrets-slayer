@@ -1,9 +1,17 @@
 name: Release
 on:
   push: { tags: ["v*"] }
-permissions: { contents: write }
+permissions: { contents: read }
 jobs:
-  build:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: grep -q "version:\ \"${GITHUB_REF_NAME#v}\"" blood/package.blood
+      - run: grep -q "VERSION:\ str = \"${GITHUB_REF_NAME#v}\"" blood/main.blood
+  rust:
+    needs: version
     strategy:
       matrix:
         include:
@@ -15,16 +23,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
       - run: cargo test --release --locked
       - run: cargo build --release --locked
-      - run: |
-          dir="secrets-slayer-$GITHUB_REF_NAME-${{ matrix.name }}"
-          mkdir "$dir"
-          cp target/release/slayer README.md LICENSE CHANGELOG.md "$dir"
-          tar czf "$dir.tar.gz" "$dir"
-          shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
+      - run: scripts/package.sh rust target/release/slayer "$GITHUB_REF_NAME" ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "rust-${{ matrix.name }}", path: dist }
+  blood:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64 }
+          - { os: macos-latest, name: macos-aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/get-blood.sh
+      - run: blood test --release
+        working-directory: blood
+      - run: blood build slayer.main -o ../slayer
+        working-directory: blood
+      - run: ./slayer --demo slay --yes --cursed
+      - run: scripts/package.sh blood slayer "$GITHUB_REF_NAME" ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "blood-${{ matrix.name }}", path: dist }
+  release:
+    needs: [rust, blood]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dist, merge-multiple: true }
       - uses: softprops/action-gh-release@v3
         with:
-          files: secrets-slayer-*.tar.gz*
-          body: "What's new is in the [changelog](https://github.com/CLOUDWERX-DEV/secrets-slayer/blob/main/CHANGELOG.md)."
+          files: dist/*
+          body: |
+            Pick your poison: the files with `rust` in the name are the Rust version, the ones with `blood` are the Blood version. They do the same thing.
+
+            What's new is in the [changelog](https://github.com/CLOUDWERX-DEV/secrets-slayer/blob/main/CHANGELOG.md).

@@ -89,8 +89,9 @@ pub fn detached(program: str, args: Vec<str>) needs { std.sys.Process, std.sys.F
     }
 }
 
-priv fn command(program: str, args: Vec<str>, to: std.sys.Stream) -> std.sys.Command {
-    std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", stdout: to.clone(), stderr: to.clone(), timeout_ns: 0 }
+priv fn command(program: str, args: Vec<str>, to: std.sys.Stream) -> std.sys.Command needs { std.sys.Env } {
+    let env = Option.Some(slayer.clean.environment())
+    std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", env, stdout: to.clone(), stderr: to.clone(), timeout_ns: 0 }
 }
 
 /// Hands the terminal to an editor and waits until it's done. Says why when it can't start.

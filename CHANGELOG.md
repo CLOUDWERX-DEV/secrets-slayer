@@ -2,9 +2,16 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased (2026-12-27)
+## 0.2.0 (2026-12-27)
 
-* The whole thing again, written in [Blood](https://github.com/anomalyco/blood). It's in `blood/`, and it has the same commands, the same screens and the same results as the Rust one. The Rust one didn't change and is still what a release gives you.
+Pick your poison.
+
+* The whole program again, written in [Blood](https://github.com/anomalyco/blood). It's in `blood/` and it has the same commands, the same screens and the same results as the Rust one.
+* It's about 4 times as fast at scanning (1.4 s for 3 GB of logs, the Rust one takes 5.6 s) and the program is 30% smaller.
+* The Blood version writes over all memory it's done with, so secrets don't stay in there after a kill.
+* Every release has both versions now. On Linux there's an AppImage and a .deb too.
+* `scripts/bench.py` holds the two next to each other on your own logs.
+* New pictures, a lot of them. `art/make.py` draws them.
 
 ## 0.1.0 (2026-12-26)
 

@@ -113,7 +113,7 @@ priv fn guesses(i: u64, s: slayer.apps.Source, rules: slayer.rules.Rules, p: sla
 }
 
 /// Every spelling of every known value, and whose it is.
-priv struct Net { finder: slayer.aho.Finder, owner: Vec<u64>, findings: u64 }
+priv struct Net { quick: Option<slayer.skip.Skipper>, finder: Option<slayer.aho.Finder>, owner: Vec<u64>, findings: u64 }
 
 /// A short word also has to stand on its own.
 priv fn fits(buf: [u8], start: u64, end: u64) -> bool {
@@ -125,7 +125,8 @@ priv fn fits(buf: [u8], start: u64, end: u64) -> bool {
 priv fn Net.each(n: Net, buf: [u8], f: (u64, u64, u64) -> () from { f }) {
     let from: u64 = 0
     while from < buf.len() {
-        let .Some(m) = n.finder.next(buf, from) else { return }
+        let hit = if n.quick is .Some(q) { q.next(buf, from) } else if n.finder is .Some(s) { s.next(buf, from) } else { Option<slayer.aho.Found>.None }
+        let .Some(m) = hit else { return }
         f(n.owner[m.word], m.start, m.end)
         from = m.end
     }
@@ -299,7 +300,10 @@ priv fn copies(
         }
     }
     if words.is_empty() { return }
-    let net = Net { finder: slayer.aho.Finder.new(words, false), owner, findings: findings.len() }
+    let quick = slayer.skip.Skipper.new(words)
+    // The thorough one is only for values that are too short to skip over anything.
+    let finder: Option<slayer.aho.Finder> = if quick.is_none() { .Some(slayer.aho.Finder.new(words, false)) } else { .None }
+    let net = Net { quick, finder, owner, findings: findings.len() }
     let parts = std.tasks.par_map_dynamic(in_order(sources).view_of(), 1, { o =>
         let part = copies_in(o.0, sources[o.0], net, p)
         let _ = p.done.fetch_add(o.1, .Relaxed)

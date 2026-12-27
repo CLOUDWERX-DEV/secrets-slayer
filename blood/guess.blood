@@ -37,6 +37,7 @@ pub struct Guesser {
 
 /// Room for the matcher to work in. One per thread.
 pub struct Desk {
+    priv found: Vec<slayer.quick.Setting>
     priv assign: regex.PikeWork
     priv flag: regex.PikeWork
     priv speech: regex.PikeWork
@@ -46,9 +47,7 @@ pub fn Guesser.new() -> Guesser fails { regex.Refused } {
     Guesser { assign: regex.pike_unicode(ASSIGN)?, flag: regex.pike_unicode(FLAG)?, speech: regex.pike_unicode(SPEECH)? }
 }
 
-pub fn Guesser.desk(g: Guesser) -> Desk { Desk { assign: g.assign.work(), flag: g.flag.work(), speech: g.speech.work() } }
-
-pub fn Guesser.spare(g: Guesser) -> regex.PikeWork { g.flag.work() }
+pub fn Guesser.desk(g: Guesser) -> Desk { Desk { found: [], assign: g.assign.work(), flag: g.flag.work(), speech: g.speech.work() } }
 
 /// `max_tokens`, `password_hash`, `token_count`.
 priv fn about_a_secret(low: [u8]) -> bool {
@@ -107,29 +106,58 @@ priv fn grade(v: [u8], quoted: bool, passwordish: bool) -> Option<slayer.rules.C
 
 /// `name = value`, in any config, shell or JSON spelling.
 priv fn assigned(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
-    let all_found = regex.captures_all_bytes(g.assign, mut d.assign, buf[lo..hi])
-    for c in all_found.view_of() {
-        let .Some(all) = c.get(0) else { continue }
-        let .Some(name) = c.get(1) else { continue }
-        let low = slayer.ascii.lower(buf[lo + name.lo..lo + name.hi])
+    d.found.clear()
+    if !slayer.quick.settings(buf, lo, hi, mut d.found) { by_pattern(g, mut d, buf, lo, hi) }
+    for s in d.found {
+        let low = slayer.ascii.lower(buf[s.lo..s.hi])
         if about_a_secret(low) { continue }
-        let start = lo + all.hi
-        let quoted = false
-        let end = start
-        if c.get(3) is .Some(q) {
-            let .Some(e) = quoted_end(buf, start, buf[lo + q.lo..lo + q.hi]) else { continue }
-            quoted = true
+        let quoted = s.quote_hi > s.quote_lo
+        let end = s.end
+        if quoted {
+            let .Some(e) = quoted_end(buf, s.end, buf[s.quote_lo..s.quote_hi]) else { continue }
             end = e
         } else {
-            end = bare_end(buf, start)
+            end = bare_end(buf, s.end)
         }
         // A bare name with a call or an index after it is code.
         if !quoted && end < buf.len() && (buf[end] == '(' || buf[end] == '[') { continue }
         let passwordish = slayer.ascii.contains(low, "pass") || slayer.ascii.contains(low, "pwd")
-        if grade(buf[start..end], quoted, passwordish) is .Some(confidence) {
-            hits.push(slayer.rules.Hit { start, end, rule, confidence })
+        if grade(buf[s.end..end], quoted, passwordish) is .Some(confidence) {
+            hits.push(slayer.rules.Hit { start: s.end, end, rule, confidence })
         }
     }
+}
+
+/// The same settings by the book.
+priv fn by_pattern(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64) {
+    d.found.clear()
+    let all_found = regex.captures_all_bytes(g.assign, mut d.assign, buf[lo..hi])
+    for c in all_found.view_of() {
+        let .Some(all) = c.get(0) else { continue }
+        let .Some(name) = c.get(1) else { continue }
+        let end = lo + all.hi
+        let quote = c.get(3)
+        let from = if quote is .Some(q) { lo + q.lo } else { end }
+        d.found.push(slayer.quick.Setting { lo: lo + name.lo, hi: lo + name.hi, quote_lo: from, quote_hi: end, end })
+    }
+}
+
+/// Holds the quick way next to the patterns, for the tests. Says what's different, or nothing.
+pub fn Guesser.differs(g: Guesser, mut d: Desk, buf: [u8]) -> str {
+    let quick: Vec<slayer.quick.Setting> = []
+    if slayer.quick.settings(buf, 0, buf.len(), mut quick) {
+        by_pattern(g, mut d, buf, 0, buf.len())
+        if quick.len() != d.found.len() { return "settings: ${quick.len()} and ${d.found.len()}" }
+        for i in 0..quick.len() {
+            let (a, b) = (quick[i], d.found[i])
+            if a.lo != b.lo || a.hi != b.hi || a.end != b.end || (a.quote_hi > a.quote_lo) != (b.quote_hi > b.quote_lo) { return "setting $i" }
+            if a.quote_hi > a.quote_lo && a.quote_lo != b.quote_lo { return "quote $i" }
+        }
+    }
+    let odd = slayer.quick.has_odd_letter(buf, 0, buf.len())
+    if !odd && !slayer.quick.may_have_flag(buf, 0, buf.len()) && regex.captures_all_bytes(g.flag, mut d.flag, buf).len() > 0 { return "flag" }
+    if !odd && !slayer.quick.may_be_told(buf, 0, buf.len()) && regex.captures_all_bytes(g.speech, mut d.speech, buf).len() > 0 { return "speech" }
+    ""
 }
 
 priv fn flagged(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
@@ -238,6 +266,7 @@ priv fn phrase_end(buf: [u8], start: u64) -> u64 {
 /// Tries every guess on the text around a keyword. `rule` is the number of the assigned rule, and the spoken one is next.
 pub fn Guesser.around(g: Guesser, mut d: Desk, buf: [u8], lo: u64, hi: u64, rule: u64, mut hits: Vec<slayer.rules.Hit>) {
     assigned(g, mut d, buf, lo, hi, rule, mut hits)
-    flagged(g, mut d, buf, lo, hi, rule, mut hits)
-    spoken(g, mut d, buf, lo, hi, rule + 1, mut hits)
+    let odd = slayer.quick.has_odd_letter(buf, lo, hi)
+    if odd || slayer.quick.may_have_flag(buf, lo, hi) { flagged(g, mut d, buf, lo, hi, rule, mut hits) }
+    if odd || slayer.quick.may_be_told(buf, lo, hi) { spoken(g, mut d, buf, lo, hi, rule + 1, mut hits) }
 }

@@ -42,7 +42,7 @@ pub struct CustomRule {
 
 pub struct Rules {
     pub list: Vec<Rule>
-    priv keywords: slayer.aho.Finder
+    priv keywords: slayer.flat.Flat
     /// Which rule each keyword belongs to. None is the guesswork.
     priv owner: Vec<Option<u64>>
     priv guesser: slayer.guess.Guesser
@@ -52,7 +52,8 @@ pub struct Rules {
 
 /// Room for the matchers to work in. One per thread.
 pub struct Desk {
-    priv works: Vec<regex.PikeWork>
+    /// Made when a pattern is first needed, because most files need none.
+    priv works: Vec<Option<regex.PikeWork>>
     priv guess: slayer.guess.Desk
 }
 
@@ -100,15 +101,12 @@ pub fn Rules.new(custom: Vec<CustomRule>) -> Rules fails { BadRule } {
         })
     }
     let guesser = try { slayer.guess.Guesser.new()? } catch { regex.Refused { .. } => fail BadRule { what: "guess" } }
-    Rules { list, keywords: slayer.aho.Finder.new(words, true), owner, guesser, guessed, first_custom }
+    Rules { list, keywords: slayer.flat.Flat.new(words, true), owner, guesser, guessed, first_custom }
 }
 
 pub fn Rules.desk(r: Rules) -> Desk {
-    let works: Vec<regex.PikeWork> = []
-    for x in r.list {
-        // The guesswork has no pattern of its own, so its room is never used.
-        if x.pattern is .Some(p) { works.push(p.work()) } else { works.push(r.guesser.spare()) }
-    }
+    let works: Vec<Option<regex.PikeWork>> = []
+    for _ in r.list { works.push(.None) }
     Desk { works, guess: r.guesser.desk() }
 }
 
@@ -119,15 +117,28 @@ pub fn Rules.get(r: Rules, id: str) -> Option<view Rule> {
     .None
 }
 
+/// How many keywords there are in a piece of text.
+pub fn Rules.count(r: Rules, buf: [u8]) -> u64 {
+    let n: u64 = 0
+    r.keywords.each(buf) { _ => n += 1 }
+    n
+}
+
 /// Every secret in a piece of text, without overlaps, in order.
-pub fn Rules.find(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> {
+pub fn Rules.find(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> { r.search(mut desk, buf, true) }
+
+/// The same without skipping the addresses that can't have a login in them. For the tests.
+pub fn Rules.find_slowly(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> { r.search(mut desk, buf, false) }
+
+priv fn Rules.search(r: Rules, mut desk: Desk, buf: [u8], quick: bool) -> Vec<Hit> {
     let hits: Vec<Hit> = []
     // The last place each rule already looked at, so a repeated keyword doesn't search the same text again.
     let seen: Vec<u64> = Vec.filled(r.list.len(), 0)
     let guessed: u64 = 0
+    let logins = slayer.quick.Logins.new()
     r.keywords.each(buf) { k =>
         if r.owner[k.word] is .Some(i) {
-            if k.end > seen[i] {
+            if k.end > seen[i] && !(quick && r.list[i].id == "url-password" && !logins.worth(buf, k.end)) {
                 let lo = slayer.ascii.max(slayer.ascii.less(k.start, LEAD), seen[i])
                 let reach: u64 = if r.list[i].id == "private-key" { REACH - LEAD } else { 4096 }
                 let hi = slayer.ascii.min(buf.len(), k.end + reach)
@@ -154,7 +165,9 @@ priv fn shape(r: Rules, i: u64, mut desk: Desk, buf: [u8], lo: u64, hi: u64, mut
     let trusted = r.list[i].confidence == .Sure && r.list[i].prefix == 0 && r.list[i].revoke.is_empty()
     // These have to look random too, because the shape alone is too common.
     let common = id == "sk-key" || id == "crates" || id == "bearer"
-    let all_found = regex.captures_all_bytes(p, mut desk.works[i], buf[lo..hi])
+    let work = std.mem.replace(mut desk.works[i], Option<regex.PikeWork>.None) ?? p.work()
+    let all_found = regex.captures_all_bytes(p, mut work, buf[lo..hi])
+    desk.works[i] = .Some(work)
     for c in all_found.view_of() {
         let .Some(all) = c.get(0) else { continue }
         let whole = c.get(1).is_none()

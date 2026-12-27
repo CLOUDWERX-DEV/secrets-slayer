@@ -1,6 +1,6 @@
 # Secrets Slayer in Blood
 
-This is the same program as the one in `src/`, written in [Blood](https://github.com/anomalyco/blood) instead of Rust. Same commands, same screens, same exit codes, and the files it wipes come out the same down to the byte. The Rust one is still what you get from a release.
+This is the same program as the one in `src/`, written in [Blood](https://github.com/anomalyco/blood) instead of Rust. Same commands, same screens, same exit codes, and the files it wipes come out the same down to the byte. The Rust one is in every release too.
 
 ## Build it
 
@@ -32,11 +32,23 @@ The help texts and the shell completions (`help.blood` and `completions/`) are j
 
 ## What's different
 
-I couldn't get everything exactly the same, so here's what isn't:
+It started out slower than the Rust one. Now it's the other way around. Same 3 GB of logs, exactly the same finds, on my laptop (i9-14900HX, files already cached):
 
-* It's slower. About 14 seconds for 3 GB of logs on my computer, where the Rust one takes 8.
-* It doesn't wipe secrets from memory, because Blood has nothing that runs by itself when something is thrown away. So a secret can stay in this program's memory until it closes. The Rust one overwrites it.
-* A really huge repetition in a rule of your own, like `x{5000}`, works in Rust but gets refused here.
-* If your settings file has a broken line in it, the message can point at another spot in some rare cases.
+| | Rust | Blood |
+| --- | --- | --- |
+| scan everything | 5.6 s | 1.4 s |
+| hunt one secret | 1.9 s | 0.5 s |
+| start up | 1.8 ms | 1.4 ms |
+| size of the program | 8.0 MB | 5.5 MB |
+| most memory it used | 637 MB | 757 MB |
 
-Blood itself is still really new and changes a lot, so I'd stick with the Rust one for anything serious.
+`scripts/bench.py` measures all of that, try it on yours.
+
+The memory is higher on purpose. This version writes over everything it lets go of, and when I looked through its memory after a kill in a pretend home on Linux, none of the tokens I searched for were left. Blood has a switch for that but only looks at it when a program starts, so `scan`, `slay`, `hunt` and the full screen version start themselves over once with it on. On a Mac that covers Blood's own memory but not what SQLite and zstd use.
+
+Two small things aren't the same:
+
+* If you press Ctrl+D when `hunt` asks for a secret, you get one more line break.
+* A repetition in a rule of your own can go up to 100,000, like `x{100000}`, and a group that captures something can't go over 4096.
+
+Blood itself is still really new and changes a lot. This is made with 0.0.24, a newer one might need changes.

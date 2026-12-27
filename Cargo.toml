@@ -1,6 +1,6 @@
 [package]
 name = "secrets-slayer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Hunts down passwords, API keys and tokens in your AI coding chat logs and X's them out, without breaking the logs."
@@ -11,7 +11,7 @@ homepage = "https://github.com/CLOUDWERX-DEV/secrets-slayer"
 readme = "README.md"
 keywords = ["secrets", "security", "redact", "tui", "privacy"]
 categories = ["command-line-utilities"]
-exclude = ["assets/*.gif", "assets/*.png", ".github", "blood"]
+exclude = ["assets/*.gif", "assets/*.png", ".github", "blood", "art"]
 
 [lib]
 name = "slayer"

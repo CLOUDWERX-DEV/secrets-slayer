@@ -19,3 +19,18 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo run --locked -- --demo slay --yes --cursed
+  blood:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-22.04, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/get-blood.sh
+      - run: blood check
+        working-directory: blood
+      - run: blood test --release
+        working-directory: blood
+      - run: blood build slayer.main -o ../slayer
+        working-directory: blood
+      - run: ./slayer --demo slay --yes --cursed

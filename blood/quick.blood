@@ -1,0 +1,231 @@
+/// Quick looks at the text around a keyword. The patterns in `guess` say what counts, but running them costs far more than
+/// finding out that there's nothing for them. So this either does their work by hand or tells when they're worth running,
+/// and the tests hold it next to the patterns.
+namespace slayer.quick
+
+/// One `name = ` as the pattern for settings would find it: the name, the quote after the sign, and where the value starts.
+@derive(Copy)
+pub struct Setting { pub lo: u64, pub hi: u64, pub quote_lo: u64, pub quote_hi: u64, pub end: u64 }
+
+@inline priv fn is_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+@inline priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
+
+@inline priv fn is_name(b: u8) -> bool { slayer.ascii.is_alnum(b) || b == '_' || b == '-' || b == '.' }
+
+/// Whether these letters are at `at`, in either case. `word` is lowercase.
+priv fn says(buf: [u8], at: u64, end: u64, word: [u8]) -> bool {
+    if at + word.len() > end { return false }
+    for i in 0..word.len() {
+        let b = buf[at + i]
+        if b != word[i] && (b | 32 != word[i] || !slayer.ascii.is_upper(b)) { return false }
+    }
+    true
+}
+
+/// There are two letters outside ASCII that count as an s and a k when case doesn't matter.
+pub fn has_odd_letter(buf: [u8], lo: u64, hi: u64) -> bool {
+    for i in lo + 1..hi {
+        if (buf[i] == 0xBF && buf[i - 1] == 0xC5) || (buf[i] == 0xAA && buf[i - 1] == 0x84) { return true }
+    }
+    false
+}
+
+/// `head`, maybe a `_` or `-`, and `tail`. Returns the length, or 0.
+priv fn pair(buf: [u8], at: u64, end: u64, head: [u8], tail: [u8]) -> u64 {
+    if !says(buf, at, end, head) { return 0 }
+    let i = at + head.len()
+    if i < end && (buf[i] == '_' || buf[i] == '-') { i += 1 }
+    if says(buf, i, end, tail) { i + tail.len() - at } else { 0 }
+}
+
+/// How long the word for a secret is that starts at `at`, or 0.
+priv fn secret_word(buf: [u8], at: u64, end: u64) -> u64 {
+    let b = buf[at] | 32
+    if b == 'p' {
+        for w in ["password", "passwd", "passphrase", "passcode", "pwd"] {
+            if says(buf, at, end, w) { return w.len() }
+        }
+        return slayer.ascii.max(pair(buf, at, end, "private", "key"), pair(buf, at, end, "pg", "pass"))
+    }
+    if b == 't' { return if says(buf, at, end, "token") { 5 } else { 0 } }
+    if b == 'c' { return if says(buf, at, end, "credential") { 10 } else { 0 } }
+    if b == 's' {
+        if says(buf, at, end, "secret") { return 6 }
+        return slayer.ascii.max(pair(buf, at, end, "smtp", "pass"), pair(buf, at, end, "sudo", "pass"))
+    }
+    if b == 'a' {
+        let n = slayer.ascii.max(pair(buf, at, end, "api", "key"), pair(buf, at, end, "access", "key"))
+        return if n > 0 { n } else { pair(buf, at, end, "admin", "pass") }
+    }
+    if b == 'd' { return pair(buf, at, end, "db", "pass") }
+    if b == 'r' { return slayer.ascii.max(pair(buf, at, end, "root", "pass"), pair(buf, at, end, "redis", "pass")) }
+    if b == 'u' { return pair(buf, at, end, "user", "pass") }
+    if b == 'm' { return pair(buf, at, end, "mysql", "pass") }
+    if b == 'v' { return pair(buf, at, end, "vault", "pass") }
+    0
+}
+
+/// Where the first word for a secret starts in the name `lo..hi`, if the name may go on after it.
+priv fn word_in(buf: [u8], lo: u64, hi: u64) -> Option<u64> {
+    // What comes after the word is at most 24 long and has no dot.
+    let least = hi - slayer.ascii.min(hi - lo, 24)
+    let dot = hi
+    while dot > least && buf[dot - 1] != '.' { dot -= 1 }
+    for k in lo..hi {
+        let n = secret_word(buf, k, hi)
+        if n > 0 && k + n >= dot { return .Some(k) }
+    }
+    .None
+}
+
+/// Bytes that a space outside ASCII can start with.
+@inline priv fn may_be_space(b: u8) -> bool { b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 }
+
+/// Every `name = ` in `lo..hi`. False means it can't tell, and the pattern has to say.
+pub fn settings(buf: [u8], lo: u64, hi: u64, mut out: Vec<Setting>) -> bool {
+    let done = lo
+    let j = lo
+    while j < hi {
+        let c = buf[j]
+        if c != ':' && c != '=' {
+            j += 1
+            continue
+        }
+        let e = j
+        while e > done && j - e < 3 && is_space(buf[e - 1]) { e -= 1 }
+        if e > done && is_quote(buf[e - 1]) {
+            e -= 1
+            while e > done && buf[e - 1] == '\\' { e -= 1 }
+        }
+        let r = e
+        while r > done && e - r < 80 && is_name(buf[r - 1]) { r -= 1 }
+        if r > done && buf[r - 1] >= 0x80 && (r == e || has_odd_letter(buf, slayer.ascii.max(done, slayer.ascii.less(r, 3)), r)) { return false }
+        if e - r < 3 {
+            j += 1
+            continue
+        }
+        let .Some(k) = word_in(buf, r, e) else {
+            j += 1
+            continue
+        }
+        let at = j + 1
+        if at < hi && ((c == ':' && buf[at] == '=') || (c == '=' && buf[at] == '>')) { at += 1 }
+        let gap: u64 = 0
+        while at < hi && gap < 3 && is_space(buf[at]) {
+            at += 1
+            gap += 1
+        }
+        if at < hi && gap < 3 && may_be_space(buf[at]) { return false }
+        let q = at
+        while q < hi && buf[q] == '\\' { q += 1 }
+        let quoted = q < hi && is_quote(buf[q])
+        let end = if quoted { q + 1 } else { at }
+        out.push(Setting { lo: slayer.ascii.max(r, slayer.ascii.less(k, 40)), hi: e, quote_lo: at, quote_hi: end, end })
+        done = end
+        j = end
+    }
+    true
+}
+
+/// Whether there may be a `--password ` or the like in `lo..hi`.
+pub fn may_have_flag(buf: [u8], lo: u64, hi: u64) -> bool {
+    for i in lo..hi {
+        let b = buf[i]
+        if b == '-' && i + 1 < hi {
+            let n = buf[i + 1]
+            if n == '-' {
+                for w in ["pass", "token", "secret", "api-key", "access-token", "client-secret"] {
+                    if says(buf, i + 2, hi, w) { return true }
+                }
+            }
+            if n | 32 == 'u' && i > lo && (is_space(buf[i - 1]) || buf[i - 1] >= 0x80) { return true }
+        }
+        if b | 32 == 's' && says(buf, i, hi, "sshpass") { return true }
+    }
+    false
+}
+
+priv fn ends(buf: [u8], lo: u64, end: u64, word: [u8]) -> bool { end >= lo + word.len() && says(buf, end - word.len(), end, word) }
+
+/// Whether what's before `end` can be the start of "the password for the router …".
+priv fn is_named(buf: [u8], lo: u64, end: u64) -> bool {
+    for w in ["pass", "word", "phrase", "code", "wd", "pw", "pin", "secret", "key", "token", "credential", "credentials", "for", "to", "on", "of"] {
+        if ends(buf, lo, end, w) { return true }
+    }
+    // Up to thirty characters after "for", "to", "on" or "of".
+    let i = end
+    let n: u64 = 0
+    while i > lo && n < 34 {
+        let b = buf[i - 1]
+        let gap = is_space(b) || b >= 0x80
+        if !gap && !is_name(b) { return false }
+        if gap && (ends(buf, lo, i - 1, "for") || ends(buf, lo, i - 1, "to") || ends(buf, lo, i - 1, "on") || ends(buf, lo, i - 1, "of")) { return true }
+        if !gap || (i > lo + 1 && !is_space(buf[i - 2])) { n += 1 }
+        i -= 1
+    }
+    false
+}
+
+/// Whether somebody may be telling a password in `lo..hi`: "the pass is …", "pin: …".
+pub fn may_be_told(buf: [u8], lo: u64, hi: u64) -> bool {
+    let i = lo + 1
+    while i < hi {
+        let gap = is_space(buf[i]) || buf[i] >= 0x80
+        if !gap {
+            i += 1
+            continue
+        }
+        // What's right in front of a space: a sign, or one of the little words.
+        let b = buf[i - 1]
+        let end = i
+        if b == ':' {
+            end = i - 1
+        } else if b == '>' && i >= lo + 2 && buf[i - 2] == '-' {
+            end = i - 2
+        } else {
+            for w in ["is", "was", "are", "="] {
+                if ends(buf, lo, i, w) && i > lo + w.len() {
+                    let before = buf[i - w.len() - 1]
+                    if is_space(before) || before >= 0x80 { end = i - w.len() }
+                }
+            }
+        }
+        if end < i {
+            while end > lo && (is_space(buf[end - 1]) || buf[end - 1] >= 0x80) { end -= 1 }
+            if is_named(buf, lo, end) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Knows where the next address with a name and a password in it may be, so the ones without cost nothing.
+pub struct Logins { priv next: u64 = 0, priv known: bool = false }
+
+pub fn Logins.new() -> Logins { Logins {} }
+
+/// Whether an address between here and four thousand bytes on may have a login in it. `at` is right after a `://`.
+pub fn Logins.worth(mut l: Logins, buf: [u8], at: u64) -> bool {
+    let hi = slayer.ascii.min(buf.len(), at + 4096)
+    if at > l.next || !l.known {
+        l.next = at
+        l.known = has_login(buf, at)
+    }
+    while !l.known && l.next < hi {
+        let i = std.bytes.find(buf, l.next, buf.len(), "://")
+        l.next = slayer.ascii.min(i + 3, buf.len())
+        l.known = i >= buf.len() || has_login(buf, l.next)
+    }
+    l.known && l.next < hi
+}
+
+/// Whether the address goes on to an @ where a name and a password would end.
+priv fn has_login(buf: [u8], at: u64) -> bool {
+    for i in at..slayer.ascii.min(buf.len(), at + 800) {
+        let b = buf[i]
+        if b == '@' { return true }
+        if b == '/' || is_quote(b) || b == '\\' || b == '<' || b == '>' || is_space(b) { return false }
+    }
+    false
+}

@@ -98,4 +98,10 @@ test "your own rules count" {
     assert why.ends_with("regex parse error:\n    a(b\n     ^\nerror: unclosed group")
     // Fine in Rust's library, and so here too.
     assert found(slayer.rules.Rules.new([slayer.rules.CustomRule { name: "twice", pattern: "(?:Q7+)*Z{2}{2}" }])?, "xQ77ZZZZ") == "Q77ZZZZ=twice"
+    // More than the matcher takes in one go.
+    let big = slayer.rules.Rules.new([slayer.rules.CustomRule { name: "big", pattern: "<([ab]{5000,9000})>" }])?
+    for n in [4999u64, 5000, 7000, 9000, 9001] {
+        let v = std.text.repeat("a", n)
+        assert found(big, "<$v>") == (if n < 5000 || n > 9000 { "" } else { "$v=big" })
+    }
 }

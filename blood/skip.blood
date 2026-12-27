@@ -1,0 +1,74 @@
+/// Finds copies of known values. No value is shorter than a few bytes, so most of the text can be jumped over: a look at
+/// three bytes tells how far away the nearest value could start.
+namespace slayer.skip
+
+priv const SPOTS: u64 = 65536
+
+pub struct Skipper {
+    /// How much of every word is looked at: as much as the shortest one has, up to 32.
+    priv least: u64
+    /// How far to jump, by the last three of those bytes.
+    priv jump: Vec<u8>
+    /// The words by their first bytes, longest first.
+    priv first: Vec<u32>
+    priv more: Vec<u32>
+    priv words: Vec<Vec<u8>>
+}
+
+priv const NONE: u32 = 4294967295
+
+@inline(always) @overflow(wrap) priv fn spot(a: u8, b: u8, c: u8) -> u64 {
+    let x = a.to_u32() | b.to_u32() << 8 | c.to_u32() << 16
+    ((x * 2654435761) >> 16).to_u64()
+}
+
+/// None when there's a word that's too short to jump over anything.
+pub fn Skipper.new(words: Vec<Vec<u8>>) -> Option<Skipper> {
+    let least: u64 = 32
+    for w in words { least = slayer.ascii.min(least, w.len()) }
+    if least < 4 { return .None }
+    let s = Skipper {
+        least, jump: Vec.filled(SPOTS, (least - 2).to_u8()), first: Vec.filled(SPOTS, NONE), more: Vec.filled(words.len(), NONE), words: words.clone(),
+    }
+    // The longest first, and of the same ones the first.
+    let order: Vec<u64> = []
+    for i in 0..words.len() { order.push(i) }
+    order.sort_by { a, b => if words[a].len() != words[b].len() { words[a].len().cmp(words[b].len()) } else { b.cmp(a) } }
+    for i in order {
+        let w: view Vec<u8> = words[i]
+        for k in 2..least {
+            let at = spot(w[k - 2], w[k - 1], w[k])
+            s.jump[at] = slayer.ascii.min(s.jump[at].to_u64(), least - 1 - k).to_u8()
+        }
+        let at = spot(w[0], w[1], w[2])
+        s.more[i] = s.first[at]
+        s.first[at] = i.to_u32()
+    }
+    .Some(s)
+}
+
+/// The first match from `from` on, and of the ones that start there the longest.
+@overflow(wrap)
+pub fn Skipper.next(s: Skipper, buf: [u8], from: u64) -> Option<slayer.aho.Found> {
+    let last = s.least - 1
+    let jump = s.jump.view_of()
+    let i = from + last
+    while i < buf.len() {
+        let far = jump[spot(buf[i - 2], buf[i - 1], buf[i])]
+        if far > 0 {
+            i += far.to_u64()
+            continue
+        }
+        let start = i - last
+        let w = s.first[spot(buf[start], buf[start + 1], buf[start + 2])]
+        while w != NONE {
+            let word: view Vec<u8> = s.words[w.to_u64()]
+            if start + word.len() <= buf.len() && slayer.ascii.same(buf[start..start + word.len()], word.view_of()) {
+                return .Some(slayer.aho.Found { word: w.to_u64(), start, end: start + word.len() })
+            }
+            w = s.more[w.to_u64()]
+        }
+        i += 1
+    }
+    .None
+}

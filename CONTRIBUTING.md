@@ -44,11 +44,9 @@ blood test --release
 blood lint
 ```
 
-CI only runs the Rust side for now, so please run these yourself.
-
 ## Two versions
 
-The Rust one in `src/` is what gets released. The one in `blood/` is supposed to do exactly the same, so when you change what the program does, or how it looks, both have to change. If you don't know Blood just say so in the pull request and I'll do that part.
+The Rust one in `src/` and the one in `blood/` both get released and are supposed to do exactly the same, so when you change what the program does, or how it looks, both have to change. If you don't know Blood just say so in the pull request and I'll do that part.
 
 ## Where things are
 
@@ -62,6 +60,7 @@ The Rust one in `src/` is what gets released. The one in `blood/` is supposed to
 | `src/tui/` | the full screen version |
 | `src/demo.rs` | the pretend home |
 | `examples/shots.rs` | draws the pictures in the README |
+| `art/` | draws the pixel art |
 | `blood/` | the same program in Blood, [its readme](blood/README.md) says more |
 
 ## Adding a token shape

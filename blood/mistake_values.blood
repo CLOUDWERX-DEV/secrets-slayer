@@ -1,0 +1,135 @@
+/// What can be wrong with a value that isn't in quotes: a number, a date, true or false.
+namespace slayer.mistake
+
+/// What a value is, and the first thing that's wrong with it.
+priv struct Judged { kind: str, wrong: Option<Mistake> = .None }
+
+priv fn fine(kind: str) -> Judged { Judged { kind: kind.clone() } }
+
+priv fn no(kind: str, from: u64, to: u64, what: str) -> Judged { Judged { kind: kind.clone(), wrong: bad(from, to, what) } }
+
+/// The first of two that has something wrong with it.
+priv fn first(a: Judged, b: Judged) -> Judged { if a.wrong.is_some() { a.clone() } else { b.clone() } }
+
+/// Text that somebody forgot to put quotes around.
+priv fn unquoted(b: [u8], from: u64, to: u64) -> Judged {
+    let v = b[from..to]
+    for q in ["'''", "\"\"\"", "'", "\""] {
+        if slayer.ascii.ends_with(v, q) { return no("string", from, from, "missing opening quote, expected `$q`") }
+    }
+    no("string", from, to, "string values must be quoted, expected literal string")
+}
+
+priv fn is_digit(b: [u8], i: u64, to: u64) -> bool { i < to && slayer.ascii.is_digit(b[i]) }
+
+priv fn in_value(b: [u8], from: u64, to: u64) -> Judged {
+    if from == to { return unquoted(b, from, to) }
+    let c = b[from]
+    let spaced = slayer.ascii.has(b[from..to], ' ')
+    if !slayer.ascii.is_digit(c) && spaced { return unquoted(b, from, to) }
+    if c == '+' || c == '-' {
+        let at = from + 1
+        let sign = fine("integer")
+        while at < to && (b[at] == '+' || b[at] == '-') {
+            if sign.wrong.is_none() { sign = no("integer", at, at + 1, "redundant numeric sign, expected nothing") }
+            at += 1
+        }
+        if at >= to { return first(sign, unquoted(b, from, to)) }
+        let d = b[at]
+        if d == '0' { return first(sign, zero(b, at, from, to, true)) }
+        if d == '_' || slayer.ascii.is_digit(d) { return first(sign, number(b, at, from, to)) }
+        if d == '.' { return first(sign, float(b, from, from, to)) }
+        for w in ["inf", "nan"] {
+            if d | 32 != w.byte(0) { continue }
+            let same = slayer.ascii.same(b[at..to], w)
+            return first(sign, if same { fine("float") } else { no("float", at, to, "invalid float, expected `$w`") })
+        }
+        return first(sign, unquoted(b, from, to))
+    }
+    if c == '0' { return zero(b, from, from, to, false) }
+    if c == '_' || slayer.ascii.is_digit(c) { return number(b, from, from, to) }
+    if c == '.' { return float(b, from, from, to) }
+    for w in ["true", "false", "inf", "nan"] {
+        if c | 32 != w.byte(0) || !slayer.ascii.is_alpha(c) { continue }
+        let kind = if w.len() > 3 { "boolean" } else { "float" }
+        return if slayer.ascii.same(b[from..to], w) { fine(kind) } else { no(kind, from, to, "invalid $kind, expected `$w`") }
+    }
+    unquoted(b, from, to)
+}
+
+/// A number that starts with 0: maybe a hexadecimal one.
+priv fn zero(b: [u8], at: u64, from: u64, to: u64, signed: bool) -> Judged {
+    if to - at == 1 { return parts(b, from, to, false) }
+    let r = b[at + 1] | 32
+    if r != 'x' && r != 'o' && r != 'b' && r != 'd' || !slayer.ascii.is_alpha(b[at + 1]) { return number(b, at, from, to) }
+    if slayer.ascii.has(b[at..to], ' ') { return unquoted(b, from, to) }
+    if signed { return no("integer", from, from + 1, "integers with a radix cannot be signed, expected nothing") }
+    if r == 'd' { return no("integer", from, from + 2, "redundant integer number prefix, expected nothing") }
+    let (letter, name) = if r == 'x' { ("x", "hexadecimal") } else if r == 'o' { ("o", "octal") } else { ("b", "binary") }
+    if b[at + 1] != r { return no("integer", at, at + 2, "radix must be lowercase, expected `0$letter`") }
+    for i in at + 2..to {
+        let c = b[i]
+        if i == at + 2 && (c == '+' || c == '-') { return no("integer", i, i + 1, "unexpected sign, expected nothing") }
+        let ok = c == '_' || (r == 'x' && slayer.ascii.is_hex(c)) || (r == 'o' && c >= '0' && c <= '7') || c == '0' || c == '1'
+        if !ok { return no("integer", i, i, "invalid $name number") }
+    }
+    parts(b, at + 2, to, false)
+}
+
+priv fn number(b: [u8], at: u64, from: u64, to: u64) -> Judged {
+    let i = at
+    while is_digit(b, i, to) { i += 1 }
+    if i == to { return if b[at] == '0' { no("integer", at, at + 1, "unexpected leading zero, expected nothing") } else { parts(b, from, to, false) } }
+    let rest = b[i..to]
+    if b[i] == '-' || b[i] == ':' {
+        let what = in_date(b[from..to])
+        return if what.is_empty() { fine("datetime") } else { no("datetime", from, to, what) }
+    }
+    if slayer.ascii.has(rest, ' ') { return unquoted(b, from, to) }
+    if slayer.ascii.has(rest, '.') || slayer.ascii.has(rest, 'e') || slayer.ascii.has(rest, 'E') { return float(b, at, from, to) }
+    if b[i] != '_' { return unquoted(b, from, to) }
+    if b[at] == '0' { no("integer", at, at + 1, "unexpected leading zero, expected nothing") } else { parts(b, from, to, false) }
+}
+
+/// Steps over digits. Gives where they end, and what's wrong with them.
+priv fn digits(b: [u8], from: u64, to: u64, zeros: bool, what: str) -> (u64, Option<Mistake>) {
+    let i = from
+    let n: u64 = 0
+    while i < to && (slayer.ascii.is_digit(b[i]) || b[i] == '_') {
+        if b[i] != '_' { n += 1 }
+        i += 1
+    }
+    if n == 0 { return (i, bad(from, from, "invalid $what, expected digits")) }
+    if n > 1 && b[from] == '0' && !zeros { return (i, bad(from, from + 1, "unexpected leading zero, expected nothing")) }
+    (i, .None)
+}
+
+priv fn float(b: [u8], at: u64, from: u64, to: u64) -> Judged {
+    let (i, wrong) = digits(b, at, to, false, "mantissa")
+    if i < to && b[i] == '.' {
+        let next = digits(b, i + 1, to, true, "fraction")
+        i = next.0
+        if wrong.is_none() { wrong = next.1.clone() }
+    }
+    if i < to && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        if i < to && (b[i] == '+' || b[i] == '-') { i += 1 }
+        let next = digits(b, i, to, true, "exponent")
+        i = next.0
+        if wrong.is_none() { wrong = next.1.clone() }
+    }
+    if i < to && wrong.is_none() { wrong = bad(i, to, "invalid float, expected nothing") }
+    if wrong.is_some() { Judged { kind: "float", wrong } } else { parts(b, from, to, true) }
+}
+
+/// Whether every `_` is between digits.
+priv fn parts(b: [u8], from: u64, to: u64, float: bool) -> Judged {
+    let kind = if float { "float" } else { "integer" }
+    for i in from..to {
+        if b[i] != '_' { continue }
+        let before = i > from && (b[i - 1] == '_' || slayer.ascii.is_digit(b[i - 1]) || (!float && slayer.ascii.is_hex(b[i - 1])))
+        let after = i + 1 < to && (slayer.ascii.is_digit(b[i + 1]) || (!float && slayer.ascii.is_hex(b[i + 1])))
+        if !before || !after { return no(kind, i, i + 1, "`_` may only go between digits, expected nothing") }
+    }
+    fine(kind)
+}
