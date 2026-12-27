@@ -1,7 +1,79 @@
 /// Reads a text log in pieces that always end at the end of a line, so a record is never cut in half.
 namespace slayer.feed
 
-priv const PIECE: u64 = 8388608
+/// Small enough for the processor's cache, and so that a big log gets spread over all cores.
+pub const PIECE: u64 = 1048576
+
+/// A private key can run over many lines, and may not be cut in half. If one is open at the start of the line at `at`, this
+/// is where it began. It only looks at the last bit of text, so that both sides of a cut come to the same answer.
+priv fn before_key(buf: [u8], at: u64) -> u64 {
+    let near = slayer.ascii.less(at, slayer.rules.REACH)
+    let far = slayer.ascii.less(at, 2 * slayer.rules.REACH)
+    let .Some(i) = std.bytes.rfind(buf[near..at], "-----BEGIN ") else { return at }
+    let open = near + i
+    if slayer.ascii.contains(buf[open..at], "-----END ") { return at }
+    if std.bytes.rfind_byte(buf[far..open], '\n') is .Some(k) { far + k + 1 } else { at }
+}
+
+/// How many pieces a file of this size has.
+pub fn count(size: u64) -> u64 { slayer.ascii.max(size / PIECE, 1) }
+
+priv fn read_at(fd: std.os.Fd, at: u64, want: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { slayer.Fault } {
+    let got: u64 = 0
+    while got < want {
+        let n = try { std.sys.Fs.read_at(fd, at + got, want - got, mut into)? } catch { e => fail slayer.io_fault(e) }
+        if n == 0 { break }
+        got += n
+    }
+    got
+}
+
+/// Where the first line starts that comes after the first line end from `at` on.
+priv fn next_line(buf: [u8], at: u64) -> Option<u64> {
+    if at >= buf.len() { return .None }
+    let i = std.bytes.find_byte(buf, at, buf.len(), '\n')
+    if i < buf.len() { .Some(i + 1) } else { .None }
+}
+
+/// Reads one piece of a file into `buf`: the lines that start in it, however long they are. Returns which part of `buf`
+/// that is, and where it starts in the file. All pieces together are the whole file, and the last one goes on to the end.
+pub fn piece(path: str, n: u64, of: u64, mut buf: std.bytes.Bytes) -> (u64, u64, u64) needs { std.sys.Fs } fails { slayer.Fault } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => fail slayer.io_fault(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let from = n * PIECE
+    let last = n + 1 == of
+    // One more than the key needs: a line starts at `from` when there's a line end right before it.
+    let base = slayer.ascii.less(from, 2 * slayer.rules.REACH + 1)
+    let own = from - base
+    let stop = own + PIECE - 1
+    buf.clear()
+    let at = base
+    // The last piece has no end, so it's read until there's nothing left.
+    while true {
+        let want = if last { PIECE } else { stop }
+        let got = read_at(fd, at, want, mut buf)?
+        at += got
+        if !last || got < want { break }
+    }
+    let start: u64 = 0
+    if n > 0 {
+        let .Some(line) = next_line(buf.view_of(), own - 1) else { return (0, 0, from) }
+        start = before_key(buf.view_of(), line)
+    }
+    let end = buf.len()
+    while !last && buf.len() >= stop {
+        let had = buf.len()
+        let got = read_at(fd, at, PIECE, mut buf)?
+        at += got
+        end = buf.len()
+        if got == 0 { break }
+        if next_line(buf.view_of(), had) is .Some(line) {
+            end = before_key(buf.view_of(), line)
+            break
+        }
+    }
+    (start, slayer.ascii.max(start, end), base + start)
+}
 
 /// Reads until `into` has `want` more bytes. Fewer means the file has ended.
 priv fn fill(fd: std.os.Fd, mut into: std.bytes.Bytes, want: u64) -> u64 needs { std.sys.Fs } fails { slayer.Fault } {
@@ -34,8 +106,9 @@ priv fn fill_unpacked(
     }
 }
 
-/// Calls `f` with each piece, where it starts in the file, and how many lines came before it. Stops when `f` says so.
-pub fn pieces(path: str, zstd: bool, f: ([u8], u64, u64) -> bool from { f }) needs {
+/// Calls `f` with each piece of a compressed file, where it starts, and how many lines came before it. Those can only be read
+/// from front to back. Stops when `f` says so.
+pub fn unpacked(path: str, f: ([u8], u64, u64) -> bool from { f }) needs {
     std.sys.Fs, slayer.zstd.Zstd, slayer.sql.Lib
 } fails { slayer.Fault } {
     let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => fail slayer.io_fault(e) }
@@ -43,9 +116,7 @@ pub fn pieces(path: str, zstd: bool, f: ([u8], u64, u64) -> bool from { f }) nee
     let d = slayer.zstd.Reader.new()
     defer slayer.zstd.Reader.close(move d)
     let packed = std.bytes.Bytes.new()
-    // Room for one piece and the line that's left of the last one, or less when the file is small.
-    let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => PIECE }
-    let buf = std.bytes.Bytes.with_capacity(slayer.ascii.min(size, PIECE) + 4096)
+    let buf = std.bytes.Bytes.new()
     let (base, lines) = (0u64, 0u64)
     // How much of `buf` was looked at but belongs to the next piece.
     let kept: u64 = 0
@@ -53,24 +124,13 @@ pub fn pieces(path: str, zstd: bool, f: ([u8], u64, u64) -> bool from { f }) nee
     while true {
         let need = kept + PIECE
         if !ended && buf.len() < need {
-            let missing = need - buf.len()
-            if zstd { fill_unpacked(fd, mut d, mut packed, mut buf, missing)? } else { let _ = fill(fd, mut buf, missing)? }
+            fill_unpacked(fd, mut d, mut packed, mut buf, need - buf.len())?
             ended = buf.len() < need
         }
         let have = slayer.ascii.min(buf.len(), need)
         let end = have < need
         let cut = have
-        if !end {
-            let v = buf.view_of()[..have]
-            cut = if std.bytes.rfind_byte(v, '\n') is .Some(i) { i + 1 } else { 0 }
-            // A private key can run over many lines: keep one that has begun but not ended for the next piece.
-            if std.bytes.rfind(v[..cut], "-----BEGIN ") is .Some(open) {
-                let closed = slayer.ascii.contains(v[open..cut], "-----END ")
-                if !closed && cut - open < slayer.rules.REACH && open > 0 {
-                    if std.bytes.rfind_byte(v[..open], '\n') is .Some(i) { cut = i + 1 }
-                }
-            }
-        }
+        if !end { cut = if std.bytes.rfind_byte(buf.view_of()[..have], '\n') is .Some(i) { before_key(buf.view_of(), i + 1) } else { 0 } }
         if cut > 0 {
             if !f(buf.view_of()[..cut], base, lines) { return }
             lines += std.bytes.count_byte(buf.view_of()[..cut], '\n')

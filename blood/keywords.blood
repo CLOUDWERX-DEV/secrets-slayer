@@ -1,0 +1,239 @@
+/// Finds all keywords at once, in either case. It looks at 32 letters at a time for ones that could start a keyword, and
+/// only looks closer at those.
+namespace slayer.keywords
+
+priv const NONE: u32 = 4294967295
+priv const SPOTS: u64 = 4096
+/// How many places are looked at before looking closer.
+priv const BLOCK: u64 = 1024
+
+pub struct Keywords {
+    /// For the first three letters of a keyword: which groups of keywords have a letter with these low and high bits there.
+    /// There are sixteen groups, eight in each half. A table is in here twice, because 32 letters are looked up at once.
+    priv low: [[u8; 32]; 6]
+    priv high: [[u8; 32]; 6]
+    /// The keywords by their first three letters.
+    priv first: Vec<u32>
+    priv more: Vec<u32>
+    priv words: Vec<Vec<u8>>
+}
+
+/// Where a keyword is listed, by three letters. Big and small ones get the same place.
+@inline(always) @overflow(wrap) priv fn spot(a: u8, b: u8, c: u8) -> u64 {
+    let x = (a.to_u32() | b.to_u32() << 8 | c.to_u32() << 16) | 0x202020
+    ((x * 2654435761) >> 20).to_u64()
+}
+
+/// How common a letter is in chats and code, more or less.
+priv const COMMON: str = " etaoinsrhldcum\"fpg/wyb,vk.:-_0x1j=2q{}[]3z4#()5\\6789'*+$@<>;!%&?|~^`"
+
+priv fn weights() -> Vec<f32> {
+    let w: Vec<f32> = Vec.filled(256, 0.0005)
+    let i: f32 = 3.0
+    for b in std.bytes.of_str(COMMON) {
+        let at = (b | 32).to_u64()
+        w[at] = slayer.art.high(w[at], 1.0 / i)
+        i += 1.0
+    }
+    w
+}
+
+/// The low and high bits a group has at each of the three places.
+@derive(Copy)
+priv struct Bits { low: [u32; 3] = [0; 3], high: [u32; 3] = [0; 3] }
+
+priv fn Bits.with(b: Bits, s: [u8; 3]) -> Bits {
+    let out = b
+    for i in 0..3u64 {
+        out.low[i] |= 1u32 << (s[i] & 15).to_u32()
+        out.high[i] |= 1u32 << (s[i] >> 4).to_u32()
+    }
+    out
+}
+
+/// How often text looks like a group.
+priv fn Bits.cost(b: Bits, w: Vec<f32>) -> f32 {
+    let all: f32 = 1.0
+    for i in 0..3u64 {
+        let sum: f32 = 0.0
+        for h in 0..16u64 {
+            if b.high[i] >> h.to_u32() & 1 == 0 { continue }
+            for l in 0..16u64 {
+                if b.low[i] >> l.to_u32() & 1 == 1 { sum += w[h << 4 | l] }
+            }
+        }
+        all *= sum
+    }
+    all
+}
+
+/// Splits the first three letters of all keywords into groups, so that as little other text as possible looks like one of
+/// them. A group can't tell which low bits go with which high bits, so what's in it should be alike.
+priv fn groups(starts: Vec<[u8; 3]>) -> Vec<Vec<[u8; 3]>> {
+    let w = weights()
+    let order = starts.clone()
+    order.sort_by { a, b =>
+        let x = w[a[0].to_u64()] * w[a[1].to_u64()] * w[a[2].to_u64()]
+        let y = w[b[0].to_u64()] * w[b[1].to_u64()] * w[b[2].to_u64()]
+        if x > y { .Less } else if x < y { .Greater } else { number(a).cmp(number(b)) }
+    }
+    let all: Vec<Vec<[u8; 3]>> = []
+    for _ in 0..16u64 { all.push([]) }
+    // Once to place them, and once more to move the ones that turned out to be in the wrong place.
+    for round in 0..2u64 {
+        for s in order {
+            let best: u64 = 0
+            let least: f32 = 1000000.0
+            for g in 0..16u64 {
+                if round > 0 { all[g].retain { x => number(x) != number(s) } }
+                let bits = Bits {}
+                for x in all[g] { bits = bits.with(x) }
+                let extra = bits.with(s).cost(w) - (if all[g].is_empty() { 0.0 } else { bits.cost(w) })
+                if extra < least {
+                    best = g
+                    least = extra
+                }
+            }
+            all[best].push(s)
+        }
+    }
+    all
+}
+
+priv fn number(s: [u8; 3]) -> u32 { s[0].to_u32() << 16 | s[1].to_u32() << 8 | s[2].to_u32() }
+
+/// The words have to be lowercase and at least three letters long.
+pub fn Keywords.new(words: Vec<Vec<u8>>) -> Keywords {
+    let k = Keywords {
+        low: [[0; 32]; 6], high: [[0; 32]; 6], first: Vec.filled(SPOTS, NONE), more: Vec.filled(words.len(), NONE), words: words.clone(),
+    }
+    let starts: Vec<[u8; 3]> = []
+    for w in words {
+        let s: [u8; 3] = [w[0] | 32, w[1] | 32, w[2] | 32]
+        let there = for x in starts { if number(x) == number(s) { break true } } else { false }
+        if !there { starts.push(s) }
+    }
+    let all = groups(starts)
+    for g in 0..16u64 {
+        for s in all[g] {
+            for at in 0..3u64 {
+                let table = g / 8 * 3 + at
+                let bit = 1u8 << (g % 8).to_u8()
+                let (l, h) = ((s[at] & 15).to_u64(), (s[at] >> 4).to_u64())
+                k.low[table][l] |= bit
+                k.low[table][l + 16] |= bit
+                k.high[table][h] |= bit
+                k.high[table][h + 16] |= bit
+            }
+        }
+    }
+    for n in 0..words.len() {
+        let i = words.len() - 1 - n
+        let at = spot(words[i][0], words[i][1], words[i][2])
+        k.more[i] = k.first[at]
+        k.first[at] = i.to_u32()
+    }
+    k
+}
+
+/// Writes down which places in `buf` from `at` on look right, up to a block of them. Returns how many, and how far it got.
+@overflow(wrap) priv fn Keywords.look(k: Keywords, buf: [u8], at: u64, mut found: Vec<u32>) -> (u64, u64) {
+    let l0 = std.simd.u8x32.from_array(k.low[0])
+    let l1 = std.simd.u8x32.from_array(k.low[1])
+    let l2 = std.simd.u8x32.from_array(k.low[2])
+    let l3 = std.simd.u8x32.from_array(k.low[3])
+    let l4 = std.simd.u8x32.from_array(k.low[4])
+    let l5 = std.simd.u8x32.from_array(k.low[5])
+    let h0 = std.simd.u8x32.from_array(k.high[0])
+    let h1 = std.simd.u8x32.from_array(k.high[1])
+    let h2 = std.simd.u8x32.from_array(k.high[2])
+    let h3 = std.simd.u8x32.from_array(k.high[3])
+    let h4 = std.simd.u8x32.from_array(k.high[4])
+    let h5 = std.simd.u8x32.from_array(k.high[5])
+    let four = std.simd.u8x32.splat(15)
+    let small = std.simd.u8x32.splat(32)
+    let zero = std.simd.u8x32.splat(0)
+    let shift = std.simd.u8x32.splat(4)
+    let i = at
+    let n: u64 = 0
+    while i < at + BLOCK && i + 34 <= buf.len() {
+        let a = std.simd.u8x32.load_slice(buf, i) | small
+        let b = std.simd.u8x32.load_slice(buf, i + 1) | small
+        let c = std.simd.u8x32.load_slice(buf, i + 2) | small
+        let (al, bl, cl) = (a & four, b & four, c & four)
+        let (ah, bh, ch) = (a >> shift, b >> shift, c >> shift)
+        let one = l0.swizzle(al) & h0.swizzle(ah) & l1.swizzle(bl) & h1.swizzle(bh) & l2.swizzle(cl) & h2.swizzle(ch)
+        let two = l3.swizzle(al) & h3.swizzle(ah) & l4.swizzle(bl) & h4.swizzle(bh) & l5.swizzle(cl) & h5.swizzle(ch)
+        let hits = ((one | two) != zero).bitmask()
+        // Writes four at a time, whether there are that many or not: guessing how many costs more.
+        let more = n + hits.popcount().to_u64()
+        while n < more {
+            for j in 0..4u64 {
+                found[n + j] = (i - at).to_u32() + hits.trailing_zeros()
+                hits = hits & (hits - 1)
+            }
+            n += 4
+        }
+        n = more
+        i += 32
+    }
+    (n, i)
+}
+
+/// Every match, also the ones inside others: by where they end, the longest first.
+pub fn Keywords.each(k: Keywords, buf: [u8], sink: slayer.aho.Found -> () from { sink }) {
+    if buf.len() < 3 { return }
+    let end = buf.len() - 2
+    let found: Vec<u32> = Vec.filled(if buf.len() < 34 { 4u64 } else { BLOCK + 4 }, 0)
+    // Matches that are found but not told yet, because a shorter one that ends sooner may follow.
+    let held: Vec<slayer.aho.Found> = []
+    let at: u64 = 0
+    while at < end {
+        let (n, done) = k.look(buf, at, mut found)
+        for j in 0..n { k.closer(buf, at + found[j].to_u64(), mut held, sink) }
+        let stop = slayer.ascii.min(at + BLOCK, end)
+        while done < stop {
+            k.closer(buf, done, mut held, sink)
+            done += 1
+        }
+        at = done
+    }
+    for h in held { sink(h) }
+}
+
+@inline(always) priv fn Keywords.closer(k: Keywords, buf: [u8], i: u64, mut held: Vec<slayer.aho.Found>, sink: slayer.aho.Found -> () from { sink }) {
+    let w = k.first[spot(buf[i], buf[i + 1], buf[i + 2])]
+    if w == NONE { return }
+    if !held.is_empty() { tell(mut held, i + 3, sink) }
+    while w != NONE {
+        let word: view Vec<u8> = k.words[w.to_u64()]
+        if i + word.len() <= buf.len() && is_same(buf[i..i + word.len()], word.view_of()) {
+            let m = slayer.aho.Found { word: w.to_u64(), start: i, end: i + word.len() }
+            let to: u64 = 0
+            while to < held.len() && comes_first(held[to], m) { to += 1 }
+            held.insert(to, m) ?? ()
+        }
+        w = k.more[w.to_u64()]
+    }
+}
+
+priv fn is_same(text: [u8], word: [u8]) -> bool {
+    for i in 0..word.len() {
+        if text[i] != word[i] && slayer.ascii.to_lower(text[i]) != word[i] { return false }
+    }
+    true
+}
+
+priv fn comes_first(a: slayer.aho.Found, b: slayer.aho.Found) -> bool {
+    if a.end != b.end { a.end < b.end } else if a.start != b.start { a.start < b.start } else { a.word < b.word }
+}
+
+/// Tells the ones that end by `upto`: nothing that's still to come goes before them.
+priv fn tell(mut held: Vec<slayer.aho.Found>, upto: u64, sink: slayer.aho.Found -> () from { sink }) {
+    let n: u64 = 0
+    while n < held.len() && held[n].end <= upto {
+        sink(held[n])
+        n += 1
+    }
+    for _ in 0..n { let _ = held.remove(0) ?? return }
+}

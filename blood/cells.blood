@@ -153,7 +153,7 @@ pub fn tables(db: slayer.sql.Db) -> Vec<Table> needs { slayer.sql.Lib } fails { 
     out
 }
 
-priv fn read_table(db: slayer.sql.Db, t: Table, f: Cell -> bool from { f }) -> bool needs { slayer.sql.Lib } fails { slayer.Fault } {
+priv fn read_table(db: slayer.sql.Db, t: Table, share: Share, f: Cell -> bool from { f }) -> bool needs { slayer.sql.Lib } fails { slayer.Fault } {
     let sql = "SELECT "
     if t.key.is_empty() { sql.push("rowid") }
     for i in 0..t.key.len() {
@@ -168,7 +168,8 @@ priv fn read_table(db: slayer.sql.Db, t: Table, f: Cell -> bool from { f }) -> b
         sql.push(quote(if i < n { t.columns[i] } else { t.fixed[i - n] }))
     }
     sql.push(" FROM ${quote(t.name)}")
-    let q = db.query(sql, [])?
+    if share.some { sql.push(" WHERE rowid BETWEEN ?1 AND ?2") }
+    let q = db.query(sql, if share.some { [.Int(share.from), .Int(share.to)] } else { [] })?
     defer slayer.sql.Query.end(move q)
     let skip = slayer.ascii.max(t.key.len(), 1)
     while q.next()? {
@@ -188,12 +189,40 @@ priv fn read_table(db: slayer.sql.Db, t: Table, f: Cell -> bool from { f }) -> b
     true
 }
 
-/// Calls `f` for every cell with text or bytes in it. `f` says whether to go on.
-pub fn each(db: slayer.sql.Db, f: Cell -> bool from { f }) -> Vec<str> needs { slayer.sql.Lib } fails { slayer.Fault } {
+/// The share of a table that one part reads: all of it, or only some row numbers.
+@derive(Copy)
+priv struct Share { some: bool, from: i64 = 0, to: i64 = 0 }
+
+priv const LOWEST: i64 = -9223372036854775807
+priv const HIGHEST: i64 = 9223372036854775807
+
+/// What part `n` of `of` reads. None when it isn't this part's turn. All parts together read every row once.
+priv fn share(db: slayer.sql.Db, t: Table, at: u64, n: u64, of: u64) -> Option<Share> needs { slayer.sql.Lib } {
+    let (first, last): (i64, i64) = (0, 0)
+    if of > 1 && t.key.is_empty() {
+        first = std.text.parse_i64(db.one("SELECT min(rowid) FROM ${quote(t.name)}", []) ?? "") ?? 0
+        last = std.text.parse_i64(db.one("SELECT max(rowid) FROM ${quote(t.name)}", []) ?? "") ?? 0
+    }
+    let step = last.saturating_sub(first) / of.to_i64() + 1
+    if step < 16 {
+        // Not worth cutting up: the whole table goes to one of the parts.
+        return if at % of == n { .Some(Share { some: false }) } else { .None }
+    }
+    // The first and the last part have no end, for rows that are added while this is reading.
+    let from = if n == 0 { LOWEST - 1 } else { first.saturating_add(n.to_i64() * step) }
+    let to = if n + 1 == of { HIGHEST } else { first.saturating_add((n.to_i64() + 1) * step - 1) }
+    .Some(Share { some: true, from, to })
+}
+
+/// Calls `f` for every cell with text or bytes in it, in part `n` of `of`. `f` says whether to go on.
+pub fn each(db: slayer.sql.Db, n: u64, of: u64, f: Cell -> bool from { f }) -> Vec<str> needs { slayer.sql.Lib } fails { slayer.Fault } {
     let trouble: Vec<str> = []
+    let at: u64 = 0
     for t in tables(db)? {
+        at += 1
+        let .Some(part) = share(db, t, at - 1, n, of) else { continue }
         try {
-            if !read_table(db, t, f)? { break }
+            if !read_table(db, t, part, f)? { break }
         } catch { slayer.Fault { text } => trouble.push("table ${t.name}: $text") }
     }
     trouble

@@ -42,7 +42,7 @@ pub struct CustomRule {
 
 pub struct Rules {
     pub list: Vec<Rule>
-    priv keywords: slayer.flat.Flat
+    priv keywords: slayer.keywords.Keywords
     /// Which rule each keyword belongs to. None is the guesswork.
     priv owner: Vec<Option<u64>>
     priv guesser: slayer.guess.Guesser
@@ -101,7 +101,7 @@ pub fn Rules.new(custom: Vec<CustomRule>) -> Rules fails { BadRule } {
         })
     }
     let guesser = try { slayer.guess.Guesser.new()? } catch { regex.Refused { .. } => fail BadRule { what: "guess" } }
-    Rules { list, keywords: slayer.flat.Flat.new(words, true), owner, guesser, guessed, first_custom }
+    Rules { list, keywords: slayer.keywords.Keywords.new(words), owner, guesser, guessed, first_custom }
 }
 
 pub fn Rules.desk(r: Rules) -> Desk {
@@ -133,11 +133,12 @@ pub fn Rules.find_slowly(r: Rules, mut desk: Desk, buf: [u8]) -> Vec<Hit> { r.se
 priv fn Rules.search(r: Rules, mut desk: Desk, buf: [u8], quick: bool) -> Vec<Hit> {
     let hits: Vec<Hit> = []
     // The last place each rule already looked at, so a repeated keyword doesn't search the same text again.
-    let seen: Vec<u64> = Vec.filled(r.list.len(), 0)
+    let seen: Vec<u64> = []
     let guessed: u64 = 0
     let logins = slayer.quick.Logins.new()
     r.keywords.each(buf) { k =>
         if r.owner[k.word] is .Some(i) {
+            if seen.is_empty() { seen = Vec.filled(r.list.len(), 0) }
             if k.end > seen[i] && !(quick && r.list[i].id == "url-password" && !logins.worth(buf, k.end)) {
                 let lo = slayer.ascii.max(slayer.ascii.less(k.start, LEAD), seen[i])
                 let reach: u64 = if r.list[i].id == "private-key" { REACH - LEAD } else { 4096 }

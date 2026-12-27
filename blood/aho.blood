@@ -149,30 +149,6 @@ priv fn link(mut f: Finder) {
     0
 }
 
-// What it takes to write the whole table down.
-pub fn Finder.states(f: Finder) -> u64 { f.fail.len() }
-
-pub fn Finder.width(f: Finder) -> u64 { f.classes }
-
-pub fn Finder.class_of(f: Finder, b: u8) -> u8 { f.class[b.to_u64()] }
-
-pub fn Finder.go(f: Finder, s: u64, c: u8) -> u64 { step(f, s, c) }
-
-/// The words that end at a state, longest first.
-pub fn Finder.words_at(f: Finder, s: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let at: u32 = if f.word[s] != NONE { s.to_u32() } else { f.more[s] }
-    while at != NONE {
-        let w = f.word[at.to_u64()]
-        while w != NONE {
-            out.push(w.to_u64())
-            w = f.twin[w.to_u64()]
-        }
-        at = f.more[at.to_u64()]
-    }
-    out
-}
-
 /// Every match, also the ones inside others: by where they end, the longest first.
 pub fn Finder.each(f: Finder, buf: [u8], sink: Found -> () from { sink }) {
     let s: u64 = 0

@@ -65,13 +65,6 @@ test "the quick finders find the same words as the thorough one" {
         let words: Vec<Vec<u8>> = []
         for _ in 0..(dice.roll() * 9.0).to_u64() + 1 { words.push(slayer.ascii.owned(std.bytes.of_str(nonsense(mut dice, few, 9)))) }
         let text = std.bytes.of_str(nonsense(mut dice, more, 90))
-        for fold in [false, true] {
-            let a = ""
-            let b = ""
-            slayer.aho.Finder.new(words, fold).each(text) { m => a.push("${m.word} ${m.start} ${m.end},") }
-            slayer.flat.Flat.new(words, fold).each(text) { m => b.push("${m.word} ${m.start} ${m.end},") }
-            assert a == b
-        }
         let .Some(s) = slayer.skip.Skipper.new(words) else { continue }
         let f = slayer.aho.Finder.new(words, false)
         let from: u64 = 0
@@ -84,4 +77,30 @@ test "the quick finders find the same words as the thorough one" {
         assert s.next(text, from).is_none()
     }
     assert jumps > 300
+}
+
+test "the keywords are found like the thorough way does, in the same order" {
+    let dice = slayer.gore.Dice.new(12)
+    let words: Vec<Vec<u8>> = []
+    for w in [
+        "pass", "password", "sword", "://", "re_", "word", "cio", " pw ", "asswo", "_token", "token", "-token", "ass", "re_x",
+    ] { words.push(slayer.ascii.owned(std.bytes.of_str(w))) }
+    let pieces: Vec<str> = [
+        "pass", "PASS", "word", "s", "://", "re_", "Re_", "x", " ", "pw", " pw ", "cio", "tok", "en", "_", "-", "\u{7f}", "@", "é", "zzzzzzzzzzzzzzzz",
+        "${std.text.repeat("long ", 200)}",
+    ]
+    let (mine, book) = (slayer.keywords.Keywords.new(words), slayer.aho.Finder.new(words, true))
+    let seen: u64 = 0
+    for _ in 0..20000u64 {
+        let text = std.bytes.of_str(nonsense(mut dice, pieces, 40))
+        let a = ""
+        let b = ""
+        mine.each(text) { m =>
+            a.push("${m.word} ${m.start} ${m.end},")
+            seen += 1
+        }
+        book.each(text) { m => b.push("${m.word} ${m.start} ${m.end},") }
+        assert a == b
+    }
+    assert seen > 10000
 }
